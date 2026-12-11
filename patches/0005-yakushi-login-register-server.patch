@@ -1,0 +1,67 @@
+diff --git a/crates/tanoshi/src/infrastructure/config.rs b/crates/tanoshi/src/infrastructure/config.rs
+index 4f43a6e..f4e1ed7 100644
+--- a/crates/tanoshi/src/infrastructure/config.rs
++++ b/crates/tanoshi/src/infrastructure/config.rs
+@@ -103,6 +103,10 @@ pub struct Config {
+     pub cache_path: String,
+     #[serde(default)]
+     pub enable_playground: bool,
++    /// Allow anyone who can reach the server to create an account from the
++    /// login page (the first account is always allowed and becomes admin).
++    #[serde(default = "default_enable_registration")]
++    pub enable_registration: bool,
+     pub telegram: Option<TelegramConfig>,
+     pub pushover: Option<PushoverConfig>,
+     pub gotify: Option<GotifyConfig>,
+@@ -129,6 +133,7 @@ impl Default for Config {
+             download_path: default_download_path(),
+             cache_path: default_cache_path(),
+             enable_playground: false,
++            enable_registration: default_enable_registration(),
+             telegram: None,
+             pushover: None,
+             gotify: None,
+@@ -158,6 +163,10 @@ fn tanoshi_home() -> PathBuf {
+     proj_dirs.data_dir().to_path_buf()
+ }
+ 
++fn default_enable_registration() -> bool {
++    true
++}
++
+ fn default_port() -> u16 {
+     80
+ }
+diff --git a/crates/tanoshi/src/presentation/graphql/user.rs b/crates/tanoshi/src/presentation/graphql/user.rs
+index f95e928..3c9ffa2 100644
+--- a/crates/tanoshi/src/presentation/graphql/user.rs
++++ b/crates/tanoshi/src/presentation/graphql/user.rs
+@@ -186,15 +186,19 @@ impl UserMutationRoot {
+         let user_svc = ctx.data::<UserService<UserRepositoryImpl>>()?;
+ 
+         let user_count = user_svc.fetch_all_users().await?.len();
+-        // only the very first user may register unauthenticated; after that
+-        // account creation requires an admin token
+-        if user_count > 0
+-            && !ctx
+-                .data::<Claims>()
+-                .map(|claim| claim.is_admin)
+-                .unwrap_or(false)
+-        {
+-            return Err("Forbidden".into());
++        let is_admin_claim = ctx
++            .data::<Claims>()
++            .map(|claim| claim.is_admin)
++            .unwrap_or(false);
++        // The first account may always be created (it becomes the admin).
++        // Afterwards registration is open when `enable_registration` is set
++        // (the default), otherwise it requires an admin token.
++        let registration_enabled = ctx
++            .data::<Config>()
++            .map(|config| config.enable_registration)
++            .unwrap_or(true);
++        if user_count > 0 && !is_admin_claim && !registration_enabled {
++            return Err("Registration is disabled on this server".into());
+         }
+ 
+         Ok(user_svc

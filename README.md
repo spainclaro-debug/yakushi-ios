@@ -206,6 +206,7 @@ cp -a Yakushi/vendor/compress-tools-0.16.1 "$WORK/build/ios-vendor-compress-tool
 cd "$WORK/build/tanoshi-ios"
 git apply "$OLDPWD/patches/0001-tanoshi-plugin-extension-ios.patch"
 git apply "$OLDPWD/patches/0004-tanoshi-in-place-plugin-loading-ios.patch"
+git apply "$OLDPWD/patches/0005-yakushi-login-register-server.patch"
 (cd ../ios-vendor-compress-tools && \
    git apply "$OLDPWD/patches/0002-compress-tools-build-ios.patch" && \
    git apply "$OLDPWD/patches/0003-compress-tools-locale-ios.patch")
