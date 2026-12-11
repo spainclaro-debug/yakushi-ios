@@ -33,7 +33,7 @@ mkdir -p "$OUT/plugins"
     "$HERE"/main.m "$HERE"/YKAppDelegate.m "$HERE"/YKRootViewController.m \
     "$HERE"/YKServerManager.m "$HERE"/YKServerViewController.m \
     "$HERE"/YKSettingsViewController.m "$HERE"/YKLogViewController.m "$HERE"/YKExtensionsViewController.m \
-    "$HERE"/YKExtensionCatalog.m \
+    "$HERE"/YKExtensionCatalog.m "$HERE"/YKWebAppBridge.m "$HERE"/YKWebSession.m \
     "$HERE"/YKTheme.m "$HERE"/YKPlatformVersion.m "$HERE"/YKQRCode.m \
     "$HERE"/vendor/qrcodegen.c \
     -o "$OUT/YakushiServer"

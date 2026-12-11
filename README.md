@@ -100,8 +100,31 @@ yakisiserver://sources                                   open the Sources screen
 yakisiserver://sources?add=<catalog-url>                 add a repository and open it
 yakisiserver://install?name=<source>&repo=<catalog-url>   install one source
 yakisiserver://server                                    open the server sheet
+yakisiserver://backup                                    save a backup now
+yakisiserver://restore                                   open the restore file picker
+yakisiserver://restore-latest                            restore the newest backup
 yakisiserver://reload                                    reload the web UI
 ```
+
+## Backup and restore
+
+The web UI's **Settings → Backup and Restore** page now works on iOS:
+
+* **Save Backup** exports the library and writes
+  `tanoshi-backup-YYYY-MM-DD.json` to `Documents/Yakushi/backups/`. A WKWebView
+  cannot download files by itself, so the app provides the
+  `window.TanoshiApp.saveBackup()` bridge the Android app also exposes; large
+  backups are streamed to the app in 256 KB chunks, so size is not a limit.
+* **Choose Backup File** opens the iOS document picker (Files, iCloud Drive,
+  AirDrop). Android backups are the same `tanoshi-backup` v1 JSON document, so
+  they restore on iOS unchanged — and iOS backups restore on Android.
+* **Settings → Backup** in the native shell adds *Save backup now* and
+  *Restore latest backup*, which work without the file picker (useful when the
+  backup was written by this app). Restore reports imported/skipped titles,
+  restored history entries and the sources the backup references.
+* Restoring a backup that references sources this device does not have offers to
+  install them; the app resolves them in the extension catalog, installs them,
+  restarts the server and the web UI retries the restore automatically.
 
 ## Features
 
@@ -114,7 +137,9 @@ yakisiserver://reload                                    reload the web UI
   (toggle in Settings).
 * Server sheet with status, LAN URL + QR code, copy address, Safari, restart.
 * Logs viewer tailing the server log; settings for port, keep-alive, storage
-  usage and erasing the library.
+  usage, backup/restore and erasing the library.
+* Backup and restore compatible with the Android app's `.json` backups, with the
+  iOS document picker for importing files from Files/iCloud/AirDrop.
 * Dark native shell with an adaptive status bar that follows the web UI theme.
 
 ## Building from source (Linux, no Xcode)
@@ -233,6 +258,8 @@ python3 tools/make_ipa.py build/YakushiServer.app build/YakushiServer.ipa
 │   ├── YKServerViewController.[hm] status sheet, LAN URL + QR code
 │   ├── YKExtensionCatalog.[hm]     repositories, download, verify, sign, install
 │   ├── YKExtensionsViewController.[hm]  Sources browser
+│   ├── YKWebAppBridge.[hm]         window.TanoshiApp bridge (backup save)
+│   ├── YKWebSession.[hm]           native backup/restore via the web UI's API
 │   ├── YKSettingsViewController.[hm]    port, keep-alive, storage, reset
 │   ├── YKLogViewController.[hm]    server log tail
 │   ├── YKQRCode.[hm] + vendor/     Nayuki QR encoder (CoreImage crashes here)
@@ -293,6 +320,14 @@ to `<container>/Documents/Yakushi`.
 * Multi-source plugins: *108Read* (`mangathemesia` theme) installed from a
   catalog and resolved to `https://www.108read.com` — confirming in-place
   loading and `.dylib` name resolution.
+* Backup on the device: *Save Backup* produced
+  `Documents/Yakushi/backups/tanoshi-backup-2026-12-11.json` with the expected
+  `tanoshi-backup` v1 document.
+* Restore on the device: the document picker opens from the web UI's *Choose
+  Backup File*; restoring a real backup imported its history entries. The native
+  *Restore latest backup* reported “Imported 0 titles, restored 1 history
+  entries” for the exported file, and a crafted backup with a missing source
+  reported `missingSources: Ghost Source` on the test instance.
 
 ## Credits
 

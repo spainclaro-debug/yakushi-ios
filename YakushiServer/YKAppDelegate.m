@@ -168,6 +168,12 @@
         } else {
             [self.rootController presentSources];
         }
+    } else if ([action isEqualToString:@"backup"]) {
+        [self.rootController saveBackupNow];
+    } else if ([action isEqualToString:@"restore"]) {
+        [self.rootController openRestorePicker];
+    } else if ([action isEqualToString:@"restore-latest"]) {
+        [self.rootController restoreLatestBackupNow];
     } else if ([action isEqualToString:@"install"]) {
         NSURLComponents *components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
         NSString *name = nil;

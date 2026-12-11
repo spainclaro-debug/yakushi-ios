@@ -12,6 +12,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)reloadWebContent;
 - (void)presentServerSheet;
 - (void)presentSources;
+- (void)saveBackupNow;
+- (void)openRestorePicker;
+- (void)restoreLatestBackupNow;
 - (void)presentSourcesWithRepositoryInput:(nullable NSString *)input;
 - (void)installSourceNamed:(NSString *)name repositoryInput:(nullable NSString *)input;
 

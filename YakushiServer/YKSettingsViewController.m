@@ -1,6 +1,7 @@
 #import "YKSettingsViewController.h"
 #import "YKServerManager.h"
 #import "YKTheme.h"
+#import "YKWebSession.h"
 
 @interface YKSettingsViewController () <UITextFieldDelegate>
 @property (nonatomic, strong) UITextField *portField;
@@ -149,6 +150,46 @@
     [storageStack addArrangedSubview:reset];
     [stack addArrangedSubview:storageCard];
 
+    [stack addArrangedSubview:[self sectionTitle:@"BACKUP"]];
+
+    YKCardView *backupCard = [YKCardView new];
+    UIStackView *backupStack = [[UIStackView alloc] init];
+    backupStack.axis = UILayoutConstraintAxisVertical;
+    backupStack.spacing = 10;
+    backupStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [backupCard addSubview:backupStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [backupStack.topAnchor constraintEqualToAnchor:backupCard.topAnchor constant:16],
+        [backupStack.leadingAnchor constraintEqualToAnchor:backupCard.leadingAnchor constant:16],
+        [backupStack.trailingAnchor constraintEqualToAnchor:backupCard.trailingAnchor constant:-16],
+        [backupStack.bottomAnchor constraintEqualToAnchor:backupCard.bottomAnchor constant:-16],
+    ]];
+
+    UILabel *backupHint = [[UILabel alloc] init];
+    backupHint.text = @"Backups are the same .json format the Android server uses, so files move freely between both apps. Android backups can be restored from the web UI with “Choose Backup File”.";
+    backupHint.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    backupHint.textColor = YKColorSecondaryText();
+    backupHint.numberOfLines = 0;
+
+    UIButton *saveBackup = [UIButton buttonWithType:UIButtonTypeSystem];
+    [saveBackup setTitle:@"Save backup now" forState:UIControlStateNormal];
+    [saveBackup setTitleColor:YKColorAccent() forState:UIControlStateNormal];
+    saveBackup.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
+    saveBackup.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    [saveBackup addTarget:self action:@selector(saveBackupNow) forControlEvents:UIControlEventTouchUpInside];
+
+    UIButton *restoreBackup = [UIButton buttonWithType:UIButtonTypeSystem];
+    [restoreBackup setTitle:@"Restore latest backup" forState:UIControlStateNormal];
+    [restoreBackup setTitleColor:YKColorAccent() forState:UIControlStateNormal];
+    restoreBackup.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
+    restoreBackup.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    [restoreBackup addTarget:self action:@selector(restoreLatestBackup) forControlEvents:UIControlEventTouchUpInside];
+
+    [backupStack addArrangedSubview:saveBackup];
+    [backupStack addArrangedSubview:restoreBackup];
+    [backupStack addArrangedSubview:backupHint];
+    [stack addArrangedSubview:backupCard];
+
     [stack addArrangedSubview:[self sectionTitle:@"ABOUT"]];
     YKCardView *aboutCard = [YKCardView new];
     UIStackView *aboutStack = [[UIStackView alloc] init];
@@ -164,7 +205,7 @@
     ]];
 
     UILabel *version = [[UILabel alloc] init];
-    version.text = @"Yakushi Server for iOS 1.0.0";
+    version.text = @"Yakushi Server for iOS 1.0.1";
     version.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
     version.textColor = YKColorPrimaryText();
 

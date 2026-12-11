@@ -74,6 +74,12 @@ NS_ASSUME_NONNULL_BEGIN
            repositoryInput:(nullable NSString *)repositoryInput
                 completion:(void (^)(NSString *_Nullable error))completion;
 
+/// Installs every source whose name/display name matches one of `names`, then
+/// restarts the server once. Used to restore a backup that references sources
+/// this device does not have installed yet.
+- (void)installSourcesMatchingNames:(NSArray<NSString *> *)names
+                         completion:(void (^)(NSString *_Nullable error))completion;
+
 /// Removes a user-installed extension file.
 - (void)removeEntryNamed:(NSString *)name completion:(void (^)(NSString *_Nullable error))completion;
 

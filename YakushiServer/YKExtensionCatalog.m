@@ -360,6 +360,17 @@ static const long long YKMinimumPluginBytes = 256 * 1024;
 - (void)installEntry:(YKExtensionEntry *)entry
             progress:(void (^)(double))progress
           completion:(void (^)(NSString *_Nullable))completion {
+    [self fetchAndStoreEntry:entry progress:progress completion:^(NSString *error) {
+        if (!error) { [[YKServerManager shared] restart]; }
+        completion(error);
+    }];
+}
+
+/// Downloads, verifies, signs and writes the entry without restarting the
+/// server (used by both the single install and the batch install).
+- (void)fetchAndStoreEntry:(YKExtensionEntry *)entry
+                  progress:(void (^)(double))progress
+                completion:(void (^)(NSString *_Nullable))completion {
     if (!entry.hasIOSBuild) {
         completion(@"This repository has no iOS build for that source (Android .so only)");
         return;
@@ -390,14 +401,7 @@ static const long long YKMinimumPluginBytes = 256 * 1024;
             return;
         }
         NSString *failure = [self validateAndStoreData:data forEntry:entry];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (failure) {
-                completion(failure);
-                return;
-            }
-            [[YKServerManager shared] restart];
-            completion(nil);
-        });
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(failure); });
     }];
     [task resume];
 }
@@ -524,6 +528,55 @@ static const long long YKMinimumPluginBytes = 256 * 1024;
             return;
         }
         useRepository(added);
+    }];
+}
+
+- (void)installSourcesMatchingNames:(NSArray<NSString *> *)names
+                         completion:(void (^)(NSString *_Nullable))completion {
+    if (!names.count) {
+        completion(nil);
+        return;
+    }
+    YKRepository *repository = self.mutableRepositories.firstObject;
+    [self loadCatalogForRepository:repository completion:^(NSArray<YKExtensionEntry *> *entries, NSString *error) {
+        if (!entries) {
+            completion(error ?: @"could not load the extension catalog");
+            return;
+        }
+        NSMutableArray<YKExtensionEntry *> *matched = [NSMutableArray array];
+        for (NSString *wanted in names) {
+            for (YKExtensionEntry *entry in entries) {
+                if (!entry.hasIOSBuild) { continue; }
+                if ([entry.name caseInsensitiveCompare:wanted] == NSOrderedSame ||
+                    [entry.displayName caseInsensitiveCompare:wanted] == NSOrderedSame) {
+                    if (![matched containsObject:entry]) { [matched addObject:entry]; }
+                    break;
+                }
+            }
+        }
+        NSLog(@"Yakushi: %lu of %lu missing sources found in the catalog",
+              (unsigned long)matched.count, (unsigned long)names.count);
+        [self installEntries:matched index:0 installed:0 completion:completion];
+    }];
+}
+
+- (void)installEntries:(NSArray<YKExtensionEntry *> *)entries
+                 index:(NSUInteger)index
+             installed:(NSUInteger)installed
+            completion:(void (^)(NSString *_Nullable))completion {
+    if (index >= entries.count) {
+        if (installed > 0) { [[YKServerManager shared] restart]; }
+        completion(nil);
+        return;
+    }
+    YKExtensionEntry *entry = entries[index];
+    [self fetchAndStoreEntry:entry progress:nil completion:^(NSString *error) {
+        if (error) {
+            NSLog(@"Yakushi: could not install %@: %@", entry.name, error);
+        } else {
+            NSLog(@"Yakushi: installed missing source %@", entry.name);
+        }
+        [self installEntries:entries index:index + 1 installed:installed + (error ? 0 : 1) completion:completion];
     }];
 }
 

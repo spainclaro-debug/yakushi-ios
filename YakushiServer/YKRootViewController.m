@@ -3,9 +3,11 @@
 #import "YKServerViewController.h"
 #import "YKExtensionsViewController.h"
 #import "YKExtensionCatalog.h"
+#import "YKWebAppBridge.h"
+#import "YKWebSession.h"
 #import "YKTheme.h"
 
-@interface YKRootViewController () <WKNavigationDelegate, WKUIDelegate>
+@interface YKRootViewController () <WKNavigationDelegate, WKUIDelegate, UIDocumentPickerDelegate>
 @property (nonatomic, strong, readwrite) WKWebView *webView;
 @property (nonatomic, strong) UIView *statusOverlay;
 @property (nonatomic, strong) UIActivityIndicatorView *spinner;
@@ -14,6 +16,9 @@
 @property (nonatomic, strong) UIProgressView *progressView;
 @property (nonatomic, assign) BOOL hasLoadedOnce;
 @property (nonatomic, assign) BOOL pageIsLight;
+@property (nonatomic, strong) YKWebAppBridge *appBridge;
+@property (nonatomic, copy, nullable) void (^openPanelCompletion)(NSArray<NSURL *> *_Nullable URLs);
+@property (nonatomic, assign) BOOL pendingRestoreClick;
 @end
 
 @implementation YKRootViewController
@@ -22,7 +27,10 @@
     [super viewDidLoad];
     self.view.backgroundColor = YKColorBackground();
 
+    self.appBridge = [[YKWebAppBridge alloc] init];
+
     WKWebViewConfiguration *configuration = [[WKWebViewConfiguration alloc] init];
+    [configuration.userContentController addUserScript:[YKWebAppBridge userScript]];
     configuration.allowsInlineMediaPlayback = YES;
     configuration.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
     configuration.suppressesIncrementalRendering = NO;
@@ -45,6 +53,7 @@
     }
     [self.view addSubview:webView];
     self.webView = webView;
+    [YKWebSession shared].webView = webView;
 
     self.pageIsLight = YES;
     [self buildOverlay];
@@ -238,6 +247,53 @@
     [self.webView loadRequest:request];
 }
 
+#pragma mark - Backup shortcut
+
+/// Exports a backup through the web UI's session and bridge (same path as the
+/// web UI's "Save Backup" button) and reports where the file went.
+- (void)saveBackupNow {
+    __weak typeof(self) weakSelf = self;
+    [[YKWebSession shared] saveBackupWithCompletion:^(BOOL success, NSString *message) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf showBackupAlertWithTitle:(success ? @"Backup saved" : @"Backup failed") message:message];
+        });
+    }];
+}
+
+/// Restores the newest backup in the app's backups directory (no file picker).
+- (void)restoreLatestBackupNow {
+    NSString *latest = [[YKWebSession shared] latestBackupPath];
+    if (!latest.length) {
+        [self showBackupAlertWithTitle:@"No backup found"
+                               message:@"Save a backup first, or pick an Android .json backup in the web UI."];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    [[YKWebSession shared] restoreBackupAtPath:latest completion:^(BOOL success, NSString *message) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf showBackupAlertWithTitle:(success ? @"Backup restored" : @"Restore failed") message:message];
+            if (success) { [weakSelf.webView reload]; }
+        });
+    }];
+}
+
+- (void)showBackupAlertWithTitle:(NSString *)title message:(NSString *)message {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+/// Opens Settings → Backup and Restore and triggers its file picker.
+- (void)openRestorePicker {
+    self.pendingRestoreClick = YES;
+    NSString *url = [[YKServerManager shared].serverURL stringByAppendingString:@"settings/backup"];
+    [self.webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:url]
+                                              cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                          timeoutInterval:30]];
+}
+
 - (void)presentSources {
     [self presentSourcesController:nil];
 }
@@ -324,6 +380,16 @@
                    dispatch_get_main_queue(), ^{ self.progressView.hidden = YES; });
     [self hideOverlay];
     [self updateStatusBarStyleFromPage];
+    if (self.pendingRestoreClick) {
+        self.pendingRestoreClick = NO;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [self.webView evaluateJavaScript:
+                @"(function(){var i=document.getElementById('backup-file-input');"
+                 "if(i){i.click();return true;}return false;})()"
+                   completionHandler:nil];
+        });
+    }
 }
 
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
@@ -356,6 +422,67 @@ createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
         [webView loadRequest:navigationAction.request];
     }
     return nil;
+}
+
+/// Synchronous bridge used by `window.TanoshiApp` (backup saving, export
+/// saving, installing the sources a restored backup needs).
+- (void)webView:(WKWebView *)webView
+runJavaScriptTextInputPanelWithPrompt:(NSString *)prompt
+     defaultText:(NSString *)defaultText
+initiatedByFrame:(WKFrameInfo *)frame
+completionHandler:(void (^)(NSString * _Nullable))completionHandler {
+    static NSString *const prefix = @"yakushi:";
+    if ([prompt hasPrefix:prefix]) {
+        NSString *command = [prompt substringFromIndex:prefix.length];
+        NSString *result = [self.appBridge handleCommand:command payload:defaultText];
+        completionHandler(result);
+        return;
+    }
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:prompt
+                                                                   message:nil
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
+        textField.text = defaultText;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
+                                              style:UIAlertActionStyleCancel
+                                            handler:^(UIAlertAction *action) {
+        completionHandler(defaultText);
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK"
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        completionHandler(alert.textFields.firstObject.text ?: defaultText);
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+/// `<input type="file">` — the Restore flow reads the picked backup with a
+/// FileReader, which only works when the app supplies the panel.
+- (void)webView:(WKWebView *)webView
+runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters
+initiatedByFrame:(WKFrameInfo *)frame
+completionHandler:(void (^)(NSArray<NSURL *> * _Nullable))completionHandler {
+    self.openPanelCompletion = completionHandler;
+    UIDocumentPickerViewController *picker =
+        [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.json", @"public.data"]
+                                                              inMode:UIDocumentPickerModeImport];
+    picker.delegate = self;
+    picker.allowsMultipleSelection = NO;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    void (^completion)(NSArray<NSURL *> *) = self.openPanelCompletion;
+    self.openPanelCompletion = nil;
+    if (completion) { completion(urls); }
+}
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
+    void (^completion)(NSArray<NSURL *> *) = self.openPanelCompletion;
+    self.openPanelCompletion = nil;
+    if (completion) { completion(nil); }
 }
 
 - (void)webView:(WKWebView *)webView
