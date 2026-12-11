@@ -21,7 +21,7 @@ server's web UI in a `WKWebView`.
 
 | Server sheet | Sources from a repository |
 | --- | --- |
-| ![Server sheet](docs/iphone-server-sheet.png) | ![Sources](docs/iphone-sources-installed.png) |
+| ![Server sheet](docs/iphone-server-sheet.png) | ![Sources](docs/iphone-sources-github.png) |
 
 ## Install
 
@@ -285,11 +285,14 @@ to `<container>/Documents/Yakushi`.
 * All nine bundled extensions registered through worker processes.
 * Server reachable from another machine on the LAN (`http://192.168.100.52:8080/`).
 * Background keep-alive: still serving 50 s after backgrounding.
-* Repository flow on the device: a 449-entry iOS catalog was served over the USB
-  tunnel, added through the Repository picker, and the *108Read* multi-source
-  extension installed end to end (download → SHA-256 → ldid → plugins dir →
-  restart). The log confirmed `selected site mangathemesia-one08read
-  (https://www.108read.com)`.
+* Repository flow on the device: the default GitHub repository
+  ([tanoshi-extension](https://github.com/spainclaro-debug/tanoshi-extension))
+  lists all 449 sources with their iOS builds; *MangaPill* was installed over the
+  internet end to end (download → SHA-256 → ldid → plugins dir → restart) and
+  registered in the server log.
+* Multi-source plugins: *108Read* (`mangathemesia` theme) installed from a
+  catalog and resolved to `https://www.108read.com` — confirming in-place
+  loading and `.dylib` name resolution.
 
 ## Credits
 
