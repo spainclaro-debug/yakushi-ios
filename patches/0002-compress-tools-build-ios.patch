@@ -1,0 +1,21 @@
+--- a/src/build.rs	2026-12-11 10:31:53.189106768 +0800
++++ b/src/build.rs	2026-12-11 10:42:33.127046736 +0800
+@@ -3,9 +3,18 @@
+ // SPDX-License-Identifier: MIT OR Apache-2.0
+ 
+ fn main() {
++    // iOS cross-build: link the static libarchive built for aarch64-apple-ios.
++    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
++        let prefix = std::env::var("LIBARCHIVE_PREFIX").expect("LIBARCHIVE_PREFIX");
++        println!("cargo:rustc-link-search=native={prefix}/lib");
++        println!("cargo:rustc-link-lib=static=archive");
++        println!("cargo:rustc-link-lib=z");
++        return;
++    }
+     find_libarchive();
+ }
+ 
++#[allow(dead_code)]
+ #[cfg(not(target_env = "msvc"))]
+ fn find_libarchive() {
+     const MACOS_HOMEBREW_LIBARCHIVE_PATH: &str = "/opt/homebrew/opt/libarchive/lib/pkgconfig/";

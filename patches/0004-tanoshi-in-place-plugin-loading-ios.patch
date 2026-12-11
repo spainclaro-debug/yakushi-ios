@@ -1,0 +1,32 @@
+--- a/crates/tanoshi-vm/src/extension/manager.rs	2026-11-14 00:06:46.000000000 +0800
++++ b/crates/tanoshi-vm/src/extension/manager.rs	2026-12-11 11:18:08.569036983 +0800
+@@ -380,12 +380,24 @@
+     }
+ 
+     fn stage_library(&self, plugin_path: &Path) -> Result<PathBuf> {
+-        let staged_path = self.unique_managed_path(plugin_path, STAGED_LIBRARY_PREFIX)?;
+-        if let Err(error) = std::fs::copy(plugin_path, &staged_path) {
+-            let _ = std::fs::remove_file(&staged_path);
+-            return Err(error.into());
++        // Multi-source extensions derive their site key from the file name the
++        // worker is started with (`--plugin <path>`), so the library must keep
++        // its installed name. iOS loads extensions in place exactly like the
++        // Android build does; the file is already signed when it is installed.
++        #[cfg(target_os = "ios")]
++        {
++            return Ok(plugin_path.to_path_buf());
++        }
++
++        #[cfg(not(target_os = "ios"))]
++        {
++            let staged_path = self.unique_managed_path(plugin_path, STAGED_LIBRARY_PREFIX)?;
++            if let Err(error) = std::fs::copy(plugin_path, &staged_path) {
++                let _ = std::fs::remove_file(&staged_path);
++                return Err(error.into());
++            }
++            Ok(staged_path)
+         }
+-        Ok(staged_path)
+     }
+ 
+     fn cleanup_managed_file(path: &Path) {

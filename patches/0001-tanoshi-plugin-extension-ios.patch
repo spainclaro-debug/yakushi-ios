@@ -1,0 +1,11 @@
+--- a/crates/tanoshi-vm/src/lib.rs	2026-11-13 23:33:11.000000000 +0800
++++ b/crates/tanoshi-vm/src/lib.rs	2026-12-11 10:50:21.664599358 +0800
+@@ -6,7 +6,7 @@
+ 
+ #[cfg(target_os = "windows")]
+ pub const PLUGIN_EXTENSION: &str = "dll";
+-#[cfg(target_os = "macos")]
++#[cfg(any(target_os = "macos", target_os = "ios"))]
+ pub const PLUGIN_EXTENSION: &str = "dylib";
+ #[cfg(any(target_os = "linux", target_os = "android"))]
+ pub const PLUGIN_EXTENSION: &str = "so";
