@@ -23,6 +23,23 @@ server's web UI in a `WKWebView`.
 | --- | --- |
 | ![Server sheet](docs/iphone-server-sheet.png) | ![Sources](docs/iphone-sources-github.png) |
 
+## What's new in 1.1.0
+
+* **Source pinning works on iOS.** The embedded web UI (Android 0.16.19) stores
+  pins per account through `pinnedSources` / `setPinnedSources`. The server now
+  implements both fields and the new `user_pinned_source` migration, so pinned
+  sources survive reloads and sync across devices signed into the same account.
+* **Migrate source lists are alphabetical.** `installedSources` is returned
+  sorted by source name (case-insensitive), which orders the manga-page
+  **Migrate** picker and the **Settings → Migrate Manga** destination picker.
+  A small `migration_sort.js` shim embedded with the web UI also sorts the
+  Migrate Manga source groups (the wasm groups them by source id).
+* **Server parity with Android:** Delete History (`deleteAllHistory`) and
+  case-insensitive usernames (`COLLATE NOCASE`) now work on the iOS server too.
+* The server build is reproducible from the patches in this repository: the
+  backup/restore, layout-presets, source-pinning and alphabetical-source
+  changes are checked in under `patches/`.
+
 ## Install
 
 The app is **not** signed with an Apple certificate (that would require a Mac
@@ -106,6 +123,22 @@ yakisiserver://restore-latest                            restore the newest back
 yakisiserver://reload                                    reload the web UI
 ```
 
+## Source pinning and migration
+
+**Pinning.** Every row on the web UI's **Catalogue** page has a **Pin** /
+**Unpin** button and pinned sources are shown in a **Pinned Sources** section.
+Pins are stored per account in the server database (`user_pinned_source` table)
+and served by the `pinnedSources` query and `setPinnedSources` mutation
+(`[Int!]!`, accepting the large hashed extension ids), so all devices signed
+into the same account see the same pins. A pinned source that is uninstalled
+disappears from the section until it is installed again.
+
+**Migrating a manga.** The **Migrate** action on a saved manga and
+**Settings → Migrate Manga** both list the installed sources alphabetically by
+name (case-insensitive). `installedSources` is sorted server-side; the
+`migration_sort.js` shim adds the same ordering to the Migrate Manga source
+groups and destination picker rendered from the prebuilt web UI.
+
 ## Backup and restore
 
 The web UI's **Settings → Backup and Restore** page now works on iOS:
@@ -140,11 +173,14 @@ The web UI's **Settings → Backup and Restore** page now works on iOS:
   usage, backup/restore and erasing the library.
 * Backup and restore compatible with the Android app's `.json` backups, with the
   iOS document picker for importing files from Files/iCloud/AirDrop.
+* Pinned catalogue sources synced per account through the server; alphabetical
+  source lists when migrating a manga; working Delete History.
 * Dark native shell with an adaptive status bar that follows the web UI theme.
 
-## Building from source (Linux, no Xcode)
+## Building from source (Linux or Android/Termux, no Xcode)
 
-Everything is cross-compiled on Linux. The toolchain used here:
+Everything is cross-compiled on a Linux host or on Android/Termux; no Mac or
+Xcode is needed. The toolchain used here:
 
 | Piece | Where |
 | --- | --- |
@@ -173,10 +209,29 @@ export CARGO_HOME="$TC/cargo" RUSTUP_HOME="$TC/rustup"
 rustup target add aarch64-apple-ios --toolchain 1.99.1
 ```
 
+The 1.1.0 IPA was actually built on Android/Termux with clang 21.1.8 and
+Rust 1.99.1 built from source, using the same steps with one difference:
+Termux's rustc rejects the official `rust-std-1.99.1-aarch64-apple-ios`
+component (`compiler_builtins compiled by an incompatible version of rustc`,
+even though the version text looks identical). Build the target std from
+`rust-src-1.99.1` with the local compiler instead:
+
+```bash
+export RUSTC_BOOTSTRAP=1
+CARGO_TARGET_DIR="$TC/std-build-target" cargo build --release \
+    --target aarch64-apple-ios -Z build-std   # from a dummy crate
+# then copy the *.rlib/*.rmeta from std-build-target/aarch64-apple-ios/release/deps
+# into $(rustc --print sysroot)/lib/rustlib/aarch64-apple-ios/lib
+```
+
 Two small wrappers are needed: `toolchain/bin/ioscc` runs
 `clang -target arm64-apple-ios15.0 -isysroot <SDK> -fuse-ld=lld`, and
 `iosar`/`iosranlib` wrap `llvm-ar --format=darwin` / `llvm-ranlib` so C
-dependencies (`libsqlite3-sys`, `ring`, …) produce Mach-O archives.
+dependencies (`libsqlite3-sys`, `ring`, …) produce Mach-O archives. `ioscc`
+must exec the real clang binary itself — do **not** resolve it from
+`YAKUSHI_CLANG`, because `YakushiServer/build.sh` sets `YAKUSHI_CLANG` to the
+compiler wrapper it invokes (that makes the wrapper recurse). zlib must stay
+enabled in libarchive: the iOS compress-tools build links `-larchive -lz`.
 
 ### 2. libarchive (static, for iOS)
 
@@ -202,11 +257,19 @@ Extract the Android-patched source tree from the Yakushi repository
 ```bash
 cp -a Yakushi/tanoshi/src "$WORK/build/tanoshi-ios"
 cp -a Yakushi/android/native/web-dist "$WORK/build/tanoshi-ios/crates/tanoshi-web/dist"
+python3 "$OLDPWD/tools/prepare_web_dist.py" "$WORK/build/tanoshi-ios/crates/tanoshi-web/dist"
 cp -a Yakushi/vendor/compress-tools-0.16.1 "$WORK/build/ios-vendor-compress-tools"
 cd "$WORK/build/tanoshi-ios"
 git apply "$OLDPWD/patches/0001-tanoshi-plugin-extension-ios.patch"
 git apply "$OLDPWD/patches/0004-tanoshi-in-place-plugin-loading-ios.patch"
 git apply "$OLDPWD/patches/0005-yakushi-login-register-server.patch"
+git apply "$OLDPWD/patches/0006-server-delete-all-history.patch"
+git apply "$OLDPWD/patches/0007-server-backup-restore.patch"
+git apply "$OLDPWD/patches/0008-server-layout-presets.patch"
+cp "$OLDPWD/patches/layout_presets.rs" \
+   crates/tanoshi/src/presentation/rest/layout_presets.rs
+git apply "$OLDPWD/patches/0009-server-case-insensitive-usernames.patch"
+git apply "$OLDPWD/patches/0010-server-pinned-and-alphabetical-sources.patch"
 (cd ../ios-vendor-compress-tools && \
    git apply "$OLDPWD/patches/0002-compress-tools-build-ios.patch" && \
    git apply "$OLDPWD/patches/0003-compress-tools-locale-ios.patch")
@@ -216,6 +279,14 @@ printf '\n[patch.crates-io]\ncompress-tools = { path = "../ios-vendor-compress-t
 CARGO_BUILD_JOBS=6 cargo +1.99.1 build --release --target aarch64-apple-ios \
     -p tanoshi --bin tanoshi
 ```
+
+`prepare_web_dist.py` copies `tools/web/migration_sort.js` into the dist and
+adds a `<script>` tag for it to `index.html`; the server embeds the dist with
+rust-embed at compile time. The server patches are applied in this order:
+iOS plugin/loading/registration fixes (`0001`, `0004`, `0005`), server parity
+patches (`0006` Delete History, `0007` backup/restore, `0008` layout presets +
+`layout_presets.rs`, `0009` case-insensitive usernames), and `0010`
+(per-account pinned sources + alphabetical `installedSources`).
 
 ### 4. Extensions
 
@@ -267,10 +338,21 @@ python3 tools/make_ipa.py build/YakushiServer.app build/YakushiServer.ipa
 │   ├── YKTheme.[hm]                dark "glass" theme
 │   └── YKPlatformVersion.m         @available() helper for non-Xcode clang
 ├── patches/                        Tanoshi/compress-tools patches for iOS
+│   ├── 0001-tanoshi-plugin-extension-ios.patch  PLUGIN_EXTENSION = dylib on iOS
+│   ├── 0002/0003-compress-tools-*-ios.patch  libarchive + locale for iOS
+│   ├── 0004-tanoshi-in-place-plugin-loading-ios.patch  keep the .dylib name
+│   ├── 0005-yakushi-login-register-server.patch  self-service registration
+│   ├── 0006-server-delete-all-history.patch  deleteAllHistory mutation
+│   ├── 0007-server-backup-restore.patch   exportBackup/restoreBackup
+│   ├── 0008-server-layout-presets.patch + layout_presets.rs  /api/layout-presets
+│   ├── 0009-server-case-insensitive-usernames.patch  COLLATE NOCASE lookup
+│   └── 0010-server-pinned-and-alphabetical-sources.patch  pins + sorted sources
 ├── tools/
 │   ├── install.py                  install a .app over USB SSH (ldid + uicache)
 │   ├── make_ipa.py                 wrap a .app into Payload/…ipa
 │   ├── make_ios_repo.py            generate an iOS extension catalog + plugins
+│   ├── prepare_web_dist.py         add migration_sort.js to a prebuilt web dist
+│   ├── web/migration_sort.js       sorts the Migrate Manga source lists
 │   └── dev.py                      small paramiko helper used by install.py
 └── docs/                           screenshots
 ```
@@ -329,6 +411,50 @@ to `<container>/Documents/Yakushi`.
   *Restore latest backup* reported “Imported 0 titles, restored 1 history
   entries” for the exported file, and a crafted backup with a missing source
   reported `missingSources: Ghost Source` on the test instance.
+
+### 1.1.0 server and web UI fixes
+
+* **Native server test build** (the same `crates/tanoshi`, `tanoshi-schema` and
+  `migrations` tree as the iOS build, built for `aarch64-linux-android`): 34/34
+  GraphQL/DB checks pass. They cover the `pinnedSources: [Int!]!` and
+  `setPinnedSources(sourceIds: [Int!]!): [Int!]!` types, unauthenticated errors,
+  per-user isolation, verbatim echo and duplicate dedupe, ids above 2^53
+  (`9007199254740993`), ascending `pinnedSources`, migration `202612060000`
+  with the same SHA-384 checksum as Android (`8ba6ee15…1670`), alphabetical
+  `installedSources` (Atsumaru … WeebCentral), `deleteAllHistory`, and
+  case-insensitive logins.
+* **Headless-Chromium UI checks** against the patched server (10 installed
+  sources + seeded library, pins starting empty): 26/26 checks pass with
+  `migration_sort.js` injected — the **Migrate Manga** groups, destination
+  source picker and manga-page Migrate picker are alphabetical; the
+  destination/manga pickers are already alphabetical from the server sort
+  (shim no-op) and the shim only reorders the wasm-side source groups; a
+  pin → reload → unpin round trip goes through the server and localStorage
+  (`pinnedSources` `[] → [2] → []`); no shim console errors, no loops. On the
+  Android reference server without the shim the migration lists reproduce as
+  unsorted (18 pass / 4 fail), while pinning already passes there — confirming
+  the shim fixes exactly the group ordering the server sort cannot change.
+  Focused shim tests: 42/42 (node/listener preservation, idempotent injection,
+  document-start injection, no effect on catalogue/library order) and 10/10
+  against an already-sorted server.
+* **Secret length gotcha:** the server encrypts cover URLs with AES-128 using
+  `secret.as_bytes()` as the key, so `secret` in `config.yml` must be exactly
+  16 characters. The app's `generateSecret` always emits 16 characters; a
+  longer hand-written secret makes the web UI fail to decode covers/library.
+* **Rebuilt iOS artifacts:** `tanoshi` is a 35,615,944-byte arm64 Mach-O
+  executable (SDK 16.4, deployment target 10.0, linked against
+  Security/CoreFoundation/libz only), the app binary is a 393,056-byte arm64
+  Mach-O (minos 15.0), and the IPA (1.1.0, build 3) is 27,252,109 bytes with
+  SHA-256 `29834021833ba0e9cc74525eb9b05bbb4f080ab37d891e4248797a14afed812b`.
+  The embedded web dist served by the rebuilt server contains
+  `migration_sort.js` and the patched `index.html`, and the binary contains
+  `user_pinned_source`, `pinnedSources`/`setPinnedSources`,
+  `deleteAllHistory` and `COLLATE NOCASE`; it does not contain Android-only
+  `.tempchapter` or `/api/extensions/reload`. The 9 bundled `.dylib`
+  extensions were carried over unchanged from 1.0.1. This environment had no
+  physical iPhone, so the 1.1.0 IPA was verified by binary/asset inspection and
+  by running the identical server code natively, not by installing it on a
+  device.
 
 ## Credits
 

@@ -1,0 +1,11 @@
+--- a/crates/tanoshi/src/infrastructure/domain/repositories/user.rs
++++ b/crates/tanoshi/src/infrastructure/domain/repositories/user.rs
+@@ -132,7 +132,7 @@
+     }
+ 
+     async fn get_user_by_username(&self, username: String) -> Result<User, UserRepositoryError> {
+-        let row = sqlx::query(r#"SELECT * FROM user WHERE username = ?"#)
++        let row = sqlx::query(r#"SELECT * FROM user WHERE username = ? COLLATE NOCASE"#)
+             .bind(&username)
+             .fetch_one(self.pool.read())
+             .await?;

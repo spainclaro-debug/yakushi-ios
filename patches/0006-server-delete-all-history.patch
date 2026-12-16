@@ -1,0 +1,125 @@
+diff --git a/crates/tanoshi-schema/graphql/delete_all_history.graphql b/crates/tanoshi-schema/graphql/delete_all_history.graphql
+new file mode 100644
+index 0000000..6c1fac5
+--- /dev/null
++++ b/crates/tanoshi-schema/graphql/delete_all_history.graphql
+@@ -0,0 +1,3 @@
++mutation DeleteAllHistory {
++  deleteAllHistory
++}
+diff --git a/crates/tanoshi-schema/graphql/schema.graphql b/crates/tanoshi-schema/graphql/schema.graphql
+index a8ce484..2916e6f 100644
+--- a/crates/tanoshi-schema/graphql/schema.graphql
++++ b/crates/tanoshi-schema/graphql/schema.graphql
+@@ -160,6 +160,8 @@ type MutationRoot {
+     # chapter ids
+     chapterIds: [Int!]!
+   ): Int!
++  # Clear every read-history entry for the current user.
++  deleteAllHistory: Int!
+   refreshChapters(
+     # manga id
+     mangaId: Int
+diff --git a/crates/tanoshi-schema/src/lib.rs b/crates/tanoshi-schema/src/lib.rs
+index 31a0ea8..22fd16e 100644
+--- a/crates/tanoshi-schema/src/lib.rs
++++ b/crates/tanoshi-schema/src/lib.rs
+@@ -39,6 +39,14 @@ pub struct GetPopularManga;
+ )]
+ pub struct FetchSourceFilters;
+ 
++#[derive(GraphQLQuery)]
++#[graphql(
++    schema_path = "graphql/schema.graphql",
++    query_path = "graphql/delete_all_history.graphql",
++    response_derives = "Debug, Clone"
++)]
++pub struct DeleteAllHistory;
++
+ #[derive(GraphQLQuery)]
+ #[graphql(
+     schema_path = "graphql/schema.graphql",
+diff --git a/crates/tanoshi/src/domain/repositories/history.rs b/crates/tanoshi/src/domain/repositories/history.rs
+index 1f893ea..bd4c86f 100644
+--- a/crates/tanoshi/src/domain/repositories/history.rs
++++ b/crates/tanoshi/src/domain/repositories/history.rs
+@@ -76,6 +76,9 @@ pub trait HistoryRepository: Send + Sync {
+         chapter_ids: &[i64],
+     ) -> Result<(), HistoryRepositoryError>;
+ 
++    /// Remove every read-history row belonging to the user.
++    async fn delete_all_history(&self, user_id: i64) -> Result<u64, HistoryRepositoryError>;
++
+     async fn get_unread_chapters_by_manga_ids(
+         &self,
+         user_id: i64,
+diff --git a/crates/tanoshi/src/domain/services/history.rs b/crates/tanoshi/src/domain/services/history.rs
+index 9a3e209..24288b4 100644
+--- a/crates/tanoshi/src/domain/services/history.rs
++++ b/crates/tanoshi/src/domain/services/history.rs
+@@ -109,6 +109,10 @@ where
+         Ok(())
+     }
+ 
++    pub async fn delete_all_history(&self, user_id: i64) -> Result<u64, HistoryError> {
++        Ok(self.repo.delete_all_history(user_id).await?)
++    }
++
+     pub async fn get_next_chapter(
+         &self,
+         user_id: i64,
+diff --git a/crates/tanoshi/src/infrastructure/domain/repositories/history.rs b/crates/tanoshi/src/infrastructure/domain/repositories/history.rs
+index af06f12..f0aab09 100644
+--- a/crates/tanoshi/src/infrastructure/domain/repositories/history.rs
++++ b/crates/tanoshi/src/infrastructure/domain/repositories/history.rs
+@@ -289,6 +289,26 @@ impl HistoryRepository for HistoryRepositoryImpl {
+         Ok(())
+     }
+ 
++    async fn delete_all_history(&self, user_id: i64) -> Result<u64, HistoryRepositoryError> {
++        let mut tx = self.pool.write().begin().await?;
++
++        // Deleting the per-manga summary first keeps the row-level triggers on
++        // `user_history` from rewriting it while the detail rows go away.
++        sqlx::query("DELETE FROM user_manga_history WHERE user_id = ?")
++            .bind(user_id)
++            .execute(&mut *tx)
++            .await?;
++
++        let result = sqlx::query("DELETE FROM user_history WHERE user_id = ?")
++            .bind(user_id)
++            .execute(&mut *tx)
++            .await?;
++
++        tx.commit().await?;
++
++        Ok(result.rows_affected())
++    }
++
+     async fn get_unread_chapters_by_manga_ids(
+         &self,
+         user_id: i64,
+diff --git a/crates/tanoshi/src/presentation/graphql/library.rs b/crates/tanoshi/src/presentation/graphql/library.rs
+index 0bc3cb2..c42dacf 100644
+--- a/crates/tanoshi/src/presentation/graphql/library.rs
++++ b/crates/tanoshi/src/presentation/graphql/library.rs
+@@ -370,6 +370,19 @@ impl LibraryMutationRoot {
+         Ok(1)
+     }
+ 
++    async fn delete_all_history(&self, ctx: &Context<'_>) -> Result<u64> {
++        let claims = ctx
++            .data::<Claims>()
++            .map_err(|_| "token not exists, please login")?;
++
++        let deleted = ctx
++            .data::<HistoryService<ChapterRepositoryImpl, HistoryRepositoryImpl>>()?
++            .delete_all_history(claims.sub)
++            .await?;
++
++        Ok(deleted)
++    }
++
+     async fn refresh_chapters(
+         &self,
+         ctx: &Context<'_>,

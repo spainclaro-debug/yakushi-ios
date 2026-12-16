@@ -1,0 +1,287 @@
+diff --git a/crates/tanoshi-schema/graphql/fetch_pinned_sources.graphql b/crates/tanoshi-schema/graphql/fetch_pinned_sources.graphql
+new file mode 100644
+index 0000000..76f639f
+--- /dev/null
++++ b/crates/tanoshi-schema/graphql/fetch_pinned_sources.graphql
+@@ -0,0 +1,3 @@
++query FetchPinnedSources {
++  pinnedSources
++}
+diff --git a/crates/tanoshi-schema/graphql/schema.graphql b/crates/tanoshi-schema/graphql/schema.graphql
+index e67dd36..95f2092 100644
+--- a/crates/tanoshi-schema/graphql/schema.graphql
++++ b/crates/tanoshi-schema/graphql/schema.graphql
+@@ -117,6 +117,11 @@ type Manga {
+ }
+ 
+ type MutationRoot {
++  # Replace the signed-in user's pinned catalogue source ids.
++  setPinnedSources(
++    # pinned source ids
++    sourceIds: [Int!]!
++  ): [Int!]!
+   addToLibrary(
+     # manga id
+     mangaId: Int!
+@@ -253,6 +258,8 @@ input ProfileInput {
+ }
+ 
+ type QueryRoot {
++  # Pinned catalogue source ids for the signed-in user.
++  pinnedSources: [Int!]!
+   # Export the signed-in user's library, reading history and the sources they
+   # need as a versioned JSON document.
+   exportBackup: String!
+diff --git a/crates/tanoshi-schema/graphql/set_pinned_sources.graphql b/crates/tanoshi-schema/graphql/set_pinned_sources.graphql
+new file mode 100644
+index 0000000..0ecd782
+--- /dev/null
++++ b/crates/tanoshi-schema/graphql/set_pinned_sources.graphql
+@@ -0,0 +1,3 @@
++mutation SetPinnedSources($sourceIds: [Int!]!) {
++  setPinnedSources(sourceIds: $sourceIds)
++}
+diff --git a/crates/tanoshi-schema/src/lib.rs b/crates/tanoshi-schema/src/lib.rs
+index 8ad9ad4..8d99df0 100644
+--- a/crates/tanoshi-schema/src/lib.rs
++++ b/crates/tanoshi-schema/src/lib.rs
+@@ -206,6 +206,22 @@ pub struct FetchHistories;
+ )]
+ pub struct FetchSources;
+ 
++#[derive(GraphQLQuery)]
++#[graphql(
++    schema_path = "graphql/schema.graphql",
++    query_path = "graphql/fetch_pinned_sources.graphql",
++    response_derives = "Debug, Clone"
++)]
++pub struct FetchPinnedSources;
++
++#[derive(GraphQLQuery)]
++#[graphql(
++    schema_path = "graphql/schema.graphql",
++    query_path = "graphql/set_pinned_sources.graphql",
++    response_derives = "Debug, Clone"
++)]
++pub struct SetPinnedSources;
++
+ #[derive(GraphQLQuery)]
+ #[graphql(
+     schema_path = "graphql/schema.graphql",
+diff --git a/crates/tanoshi/migrations/202612060000_sqlite.sql b/crates/tanoshi/migrations/202612060000_sqlite.sql
+new file mode 100644
+index 0000000..ac34dd8
+--- /dev/null
++++ b/crates/tanoshi/migrations/202612060000_sqlite.sql
+@@ -0,0 +1,7 @@
++-- Per-user pinned catalogue sources, shared across every device that logs
++-- into the same account.
++CREATE TABLE user_pinned_source (
++    user_id INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
++    source_id INTEGER NOT NULL,
++    PRIMARY KEY(user_id, source_id)
++);
+diff --git a/crates/tanoshi/src/application/bootstrap.rs b/crates/tanoshi/src/application/bootstrap.rs
+index d25fdc6..f374d56 100644
+--- a/crates/tanoshi/src/application/bootstrap.rs
++++ b/crates/tanoshi/src/application/bootstrap.rs
+@@ -72,7 +72,7 @@ pub async fn bootstrap(config: Config) -> Result<App> {
+     info!("loading extensions from {}", config.plugin_path);
+     extension_manager.load_all().await?;
+ 
+-    let source_repo = SourceRepositoryImpl::new(extension_manager.clone());
++    let source_repo = SourceRepositoryImpl::new(extension_manager.clone(), pool.clone());
+     let source_svc = SourceService::new(source_repo);
+ 
+     let manga_repo = MangaRepositoryImpl::new(pool.clone());
+diff --git a/crates/tanoshi/src/domain/repositories/source.rs b/crates/tanoshi/src/domain/repositories/source.rs
+index 629c10a..3124734 100644
+--- a/crates/tanoshi/src/domain/repositories/source.rs
++++ b/crates/tanoshi/src/domain/repositories/source.rs
+@@ -14,6 +14,8 @@ pub enum SourceRepositoryError {
+     RequestError(#[from] reqwest::Error),
+     #[error("source not found")]
+     NotFound,
++    #[error("database error: {0}")]
++    DbError(#[from] sqlx::Error),
+     #[error("other error: {0}")]
+     Other(String),
+ }
+@@ -29,6 +31,14 @@ pub trait SourceRepository: Send + Sync {
+     ) -> Result<Vec<Source>, SourceRepositoryError>;
+     async fn get_source_by_id(&self, id: i64) -> Result<Source, SourceRepositoryError>;
+ 
++    async fn get_pinned_sources(&self, user_id: i64) -> Result<Vec<i64>, SourceRepositoryError>;
++
++    async fn set_pinned_sources(
++        &self,
++        user_id: i64,
++        source_ids: &[i64],
++    ) -> Result<(), SourceRepositoryError>;
++
+     async fn install_source(&self, repo_url: &str, id: i64) -> Result<(), SourceRepositoryError>;
+ 
+     async fn update_source(&self, repo_url: &str, id: i64) -> Result<(), SourceRepositoryError>;
+diff --git a/crates/tanoshi/src/domain/services/source.rs b/crates/tanoshi/src/domain/services/source.rs
+index 79174a7..94d629f 100644
+--- a/crates/tanoshi/src/domain/services/source.rs
++++ b/crates/tanoshi/src/domain/services/source.rs
+@@ -79,6 +79,18 @@ where
+         Ok(source)
+     }
+ 
++    pub async fn get_pinned_sources(&self, user_id: i64) -> Result<Vec<i64>, SourceError> {
++        Ok(self.repo.get_pinned_sources(user_id).await?)
++    }
++
++    pub async fn set_pinned_sources(
++        &self,
++        user_id: i64,
++        source_ids: &[i64],
++    ) -> Result<(), SourceError> {
++        Ok(self.repo.set_pinned_sources(user_id, source_ids).await?)
++    }
++
+     pub async fn install_source(&self, repo_url: &str, id: i64) -> Result<(), SourceError> {
+         self.repo.install_source(repo_url, id).await?;
+ 
+diff --git a/crates/tanoshi/src/infrastructure/domain/repositories/source.rs b/crates/tanoshi/src/infrastructure/domain/repositories/source.rs
+index 8cb2be0..bd9962f 100644
+--- a/crates/tanoshi/src/infrastructure/domain/repositories/source.rs
++++ b/crates/tanoshi/src/infrastructure/domain/repositories/source.rs
+@@ -2,6 +2,7 @@ use std::str::FromStr;
+ 
+ use async_trait::async_trait;
+ use serde::Deserialize;
++use sqlx::Row;
+ use tanoshi_lib::prelude::Version;
+ use tanoshi_vm::prelude::ExtensionManager;
+ 
+@@ -9,7 +10,7 @@ use crate::domain::{
+     entities::source::Source,
+     repositories::source::{SourceRepository, SourceRepositoryError},
+ };
+-use crate::infrastructure::http;
++use crate::infrastructure::{database::Pool, http};
+ 
+ #[derive(Deserialize)]
+ pub struct SourceDto {
+@@ -25,12 +26,14 @@ pub struct SourceDto {
+ #[derive(Clone)]
+ pub struct SourceRepositoryImpl {
+     extension_manager: ExtensionManager,
++    pool: Pool,
+ }
+ 
+ impl SourceRepositoryImpl {
+-    pub fn new(ext: ExtensionManager) -> Self {
++    pub fn new(ext: ExtensionManager, pool: Pool) -> Self {
+         Self {
+             extension_manager: ext,
++            pool,
+         }
+     }
+ }
+@@ -46,7 +49,15 @@ impl SourceRepository for SourceRepositoryImpl {
+             .map(Into::into)
+             .collect::<Vec<Source>>();
+ 
+-        sources.sort_by(|a, b| a.id.cmp(&b.id));
++        // Catalogue and migration pickers list the installed sources in the
++        // order returned here, so keep them alphabetical by name (with the id
++        // as a deterministic tie-breaker).
++        sources.sort_by(|a, b| {
++            a.name
++                .to_lowercase()
++                .cmp(&b.name.to_lowercase())
++                .then_with(|| a.id.cmp(&b.id))
++        });
+ 
+         Ok(sources)
+     }
+@@ -87,6 +98,40 @@ impl SourceRepository for SourceRepositoryImpl {
+         Ok(source.into())
+     }
+ 
++    async fn get_pinned_sources(&self, user_id: i64) -> Result<Vec<i64>, SourceRepositoryError> {
++        let rows = sqlx::query(
++            r#"SELECT source_id FROM user_pinned_source WHERE user_id = ? ORDER BY source_id"#,
++        )
++        .bind(user_id)
++        .fetch_all(self.pool.read())
++        .await?;
++
++        Ok(rows.iter().map(|row| row.get(0)).collect())
++    }
++
++    async fn set_pinned_sources(
++        &self,
++        user_id: i64,
++        source_ids: &[i64],
++    ) -> Result<(), SourceRepositoryError> {
++        let mut tx = self.pool.write().begin().await?;
++        sqlx::query(r#"DELETE FROM user_pinned_source WHERE user_id = ?"#)
++            .bind(user_id)
++            .execute(&mut *tx)
++            .await?;
++        for source_id in source_ids {
++            sqlx::query(
++                r#"INSERT OR IGNORE INTO user_pinned_source (user_id, source_id) VALUES (?, ?)"#,
++            )
++            .bind(user_id)
++            .bind(source_id)
++            .execute(&mut *tx)
++            .await?;
++        }
++        tx.commit().await?;
++        Ok(())
++    }
++
+     async fn install_source(&self, repo_url: &str, id: i64) -> Result<(), SourceRepositoryError> {
+         if self.extension_manager.exists(id).await? {
+             return Err(SourceRepositoryError::Other(
+diff --git a/crates/tanoshi/src/presentation/graphql/source.rs b/crates/tanoshi/src/presentation/graphql/source.rs
+index 567d7cb..ac9c60d 100644
+--- a/crates/tanoshi/src/presentation/graphql/source.rs
++++ b/crates/tanoshi/src/presentation/graphql/source.rs
+@@ -84,6 +84,17 @@ pub struct SourceRoot;
+ 
+ #[Object]
+ impl SourceRoot {
++    async fn pinned_sources(&self, ctx: &Context<'_>) -> Result<Vec<i64>> {
++        let claims = ctx
++            .data::<Claims>()
++            .map_err(|_| "token not exists, please login")?;
++
++        Ok(ctx
++            .data::<SourceService<SourceRepositoryImpl>>()?
++            .get_pinned_sources(claims.sub)
++            .await?)
++    }
++
+     async fn installed_sources(
+         &self,
+         ctx: &Context<'_>,
+@@ -138,6 +149,22 @@ pub struct SourceMutationRoot;
+ 
+ #[Object]
+ impl SourceMutationRoot {
++    async fn set_pinned_sources(
++        &self,
++        ctx: &Context<'_>,
++        source_ids: Vec<i64>,
++    ) -> Result<Vec<i64>> {
++        let claims = ctx
++            .data::<Claims>()
++            .map_err(|_| "token not exists, please login")?;
++
++        ctx.data::<SourceService<SourceRepositoryImpl>>()?
++            .set_pinned_sources(claims.sub, &source_ids)
++            .await?;
++
++        Ok(source_ids)
++    }
++
+     #[graphql(guard = "AdminGuard::new()")]
+     async fn install_source(&self, ctx: &Context<'_>, source_id: i64) -> Result<i64> {
+         if ctx.data::<ExtensionManager>()?.exists(source_id).await? {
