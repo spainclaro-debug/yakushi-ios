@@ -4,6 +4,7 @@
 #import "YKTheme.h"
 
 #import <AVFoundation/AVFoundation.h>
+#import <sys/resource.h>
 
 @interface YKAppDelegate ()
 @property (nonatomic, strong) YKRootViewController *rootController;
@@ -13,7 +14,25 @@
 
 @implementation YKAppDelegate
 
+/// The Tanoshi server keeps one worker process per installed extension, and
+/// each worker holds two pipes open in the server. The default soft limit
+/// (256 fds) is exhausted around ~120 extensions, so raise it before any
+/// server process is spawned (children inherit the limit).
+static void YKRaiseFileDescriptorLimit(void) {
+    struct rlimit limit;
+    if (getrlimit(RLIMIT_NOFILE, &limit) != 0) { return; }
+    rlim_t want = 8192;
+    if (limit.rlim_max != RLIM_INFINITY && limit.rlim_max < want) {
+        want = limit.rlim_max;
+    }
+    if (limit.rlim_cur < want) {
+        limit.rlim_cur = want;
+        setrlimit(RLIMIT_NOFILE, &limit);
+    }
+}
+
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
+    YKRaiseFileDescriptorLimit();
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     self.rootController = [[YKRootViewController alloc] init];
     self.window.rootViewController = self.rootController;
