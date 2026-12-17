@@ -28,6 +28,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) BOOL bundled;
 /// Yes when a user-installed copy exists in the plugins directory.
 @property (nonatomic, readonly) BOOL installed;
+/// Yes when the installed dylib differs from the catalog's current iOS build
+/// (same SHA-256 comparison the Android app uses).
+@property (nonatomic, readonly) BOOL updateAvailable;
 @property (nonatomic, readonly) NSString *statusText;
 
 @end
@@ -79,6 +82,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// this device does not have installed yet.
 - (void)installSourcesMatchingNames:(NSArray<NSString *> *)names
                          completion:(void (^)(NSString *_Nullable error))completion;
+
+/// Installs the given catalog entries sequentially (used by Update all) and
+/// restarts the server once when at least one was written.
+- (void)installEntries:(NSArray<YKExtensionEntry *> *)entries
+            completion:(void (^)(NSUInteger installed, NSUInteger failed))completion;
 
 /// Removes a user-installed extension file.
 - (void)removeEntryNamed:(NSString *)name completion:(void (^)(NSString *_Nullable error))completion;

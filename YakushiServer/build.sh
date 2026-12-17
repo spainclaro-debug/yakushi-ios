@@ -33,13 +33,14 @@ mkdir -p "$OUT/plugins"
     "$HERE"/main.m "$HERE"/YKAppDelegate.m "$HERE"/YKRootViewController.m \
     "$HERE"/YKServerManager.m "$HERE"/YKServerViewController.m \
     "$HERE"/YKSettingsViewController.m "$HERE"/YKLogViewController.m "$HERE"/YKExtensionsViewController.m \
-    "$HERE"/YKExtensionCatalog.m "$HERE"/YKWebAppBridge.m "$HERE"/YKWebSession.m \
+    "$HERE"/YKExtensionCatalog.m "$HERE"/YKWebAppBridge.m "$HERE"/YKWebSession.m "$HERE"/YKPerformance.m \
     "$HERE"/YKTheme.m "$HERE"/YKPlatformVersion.m "$HERE"/YKQRCode.m \
     "$HERE"/vendor/qrcodegen.c \
     -o "$OUT/YakushiServer"
 
 echo "==> assembling bundle"
 cp "$HERE/Info.plist" "$OUT/Info.plist"
+cp "$HERE/YakushiServer.entitlements" "$OUT/YakushiServer.entitlements"
 cp "$HERE"/Assets/*.png "$OUT/"
 printf 'APPL????' > "$OUT/PkgInfo"
 cp "$SERVER_BIN" "$OUT/tanoshi"

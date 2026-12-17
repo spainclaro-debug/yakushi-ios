@@ -6,6 +6,7 @@
 #import "YKWebAppBridge.h"
 #import "YKWebSession.h"
 #import "YKTheme.h"
+#import "YKPerformance.h"
 
 @interface YKRootViewController () <WKNavigationDelegate, WKUIDelegate, UIDocumentPickerDelegate>
 @property (nonatomic, strong, readwrite) WKWebView *webView;
@@ -285,6 +286,52 @@
     [self presentViewController:alert animated:YES completion:nil];
 }
 
+/// Mirrors flipping Settings → Performance Mode: store the same local-storage
+/// flag the web UI's switch writes, reload so it re-renders with the profile,
+/// and apply the native boost immediately.
+- (void)setPerformanceMode:(BOOL)enabled {
+    [YKPerformance setEnabled:enabled];
+    NSString *js = [NSString stringWithFormat:
+        @"try{localStorage.setItem('performance_mode','%@');location.reload();}catch(e){}",
+        enabled ? @"true" : @"false"];
+    [self.webView evaluateJavaScript:js completionHandler:nil];
+}
+
+- (void)updateAllSources {
+    __weak typeof(self) weakSelf = self;
+    YKRepository *repo = [YKExtensionCatalog shared].repositories.firstObject;
+    [[YKExtensionCatalog shared] loadCatalogForRepository:repo
+                                               completion:^(NSArray<YKExtensionEntry *> *entries, NSString *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!entries) {
+                [weakSelf showBackupAlertWithTitle:@"Update failed"
+                                           message:error ?: @"Could not load the repository"];
+                return;
+            }
+            NSMutableArray<YKExtensionEntry *> *updates = [NSMutableArray array];
+            for (YKExtensionEntry *entry in entries) {
+                if (entry.updateAvailable && entry.hasIOSBuild) { [updates addObject:entry]; }
+            }
+            NSLog(@"Yakushi: update-all found %lu update(s)", (unsigned long)updates.count);
+            if (!updates.count) {
+                [weakSelf showBackupAlertWithTitle:@"Up to date"
+                                           message:@"All installed sources are up to date."];
+                return;
+            }
+            [[YKExtensionCatalog shared] installEntries:updates completion:^(NSUInteger installed, NSUInteger failed) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    NSString *body = failed
+                        ? [NSString stringWithFormat:@"Updated %lu source(s); %lu failed.",
+                           (unsigned long)installed, (unsigned long)failed]
+                        : [NSString stringWithFormat:@"Updated %lu source(s). The server is reloading them.",
+                           (unsigned long)installed];
+                    [weakSelf showBackupAlertWithTitle:failed ? @"Update finished" : @"Updated" message:body];
+                });
+            }];
+        });
+    }];
+}
+
 /// Opens Settings → Backup and Restore and triggers its file picker.
 - (void)openRestorePicker {
     self.pendingRestoreClick = YES;
@@ -325,7 +372,7 @@
         dispatch_async(dispatch_get_main_queue(), ^{
             NSString *title = error ? @"Install failed" : @"Source installed";
             NSString *body = error ?: [NSString stringWithFormat:
-                @"%@ was installed and the server is restarting to load it.", name];
+                @"%@ was installed and the server is reloading it.", name];
             UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
                                                                            message:body
                                                                     preferredStyle:UIAlertControllerStyleAlert];

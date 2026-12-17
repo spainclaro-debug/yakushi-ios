@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Performance Mode raises the app's jetsam (RAM) limit via
+         memorystatus_control; that call needs this private entitlement. -->
+    <key>com.apple.private.memorystatus</key>
+    <true/>
+</dict>
+</plist>

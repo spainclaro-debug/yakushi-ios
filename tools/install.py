@@ -19,7 +19,12 @@ def sign_bundle(client, app_name):
     cmd = (
         f"cd {app} && "
         f"find . -type f \\( -name '*.dylib' -o -name '*.so' \\) -exec /var/jb/usr/bin/ldid -S {{}} \\; 2>&1; "
-        f"find . -maxdepth 1 -type f -perm -u+x ! -name '*.dylib' -exec /var/jb/usr/bin/ldid -S {{}} \\; 2>&1; "
+        f"find . -maxdepth 1 -type f -perm -u+x ! -name '*.dylib' ! -name '{app_name}' -exec /var/jb/usr/bin/ldid -S {{}} \\; 2>&1; "
+        # The main executable carries com.apple.private.memorystatus for the
+        # Performance Mode RAM boost (memorystatus_control).
+        f"if [ -f {app_name}.entitlements ]; then "
+        f"/var/jb/usr/bin/ldid -S{app_name}.entitlements {app_name} 2>&1; "
+        f"else /var/jb/usr/bin/ldid -S {app_name} 2>&1; fi; "
         f"chown -R root:wheel {app} && chmod -R a+rX {app} && "
         f"chmod 755 {app}/* 2>/dev/null; "
         f"uicache -p {app} 2>&1"

@@ -18,6 +18,8 @@ typedef NS_ENUM(NSInteger, YKServerState) {
 
 @property (nonatomic, readonly) YKServerState state;
 @property (nonatomic, readonly) NSInteger port;
+/// PID of the running tanoshi server process (0 when stopped).
+@property (nonatomic, readonly) pid_t serverPID;
 @property (nonatomic, readonly) NSString *dataDirectory;
 @property (nonatomic, readonly) NSString *configPath;
 @property (nonatomic, readonly) NSString *logPath;
@@ -32,6 +34,8 @@ typedef NS_ENUM(NSInteger, YKServerState) {
 - (void)start;
 - (void)stop;
 - (void)restart;
+/// POSTs /api/extensions/reload on the running server (Android parity).
+- (void)reloadExtensionsWithCompletion:(void (^_Nullable)(BOOL ok))completion;
 
 - (BOOL)isRunning;
 - (BOOL)isStarting;

@@ -17,6 +17,7 @@
 @property (nonatomic, assign) BOOL loading;
 @property (nonatomic, assign) BOOL showAndroidOnly;
 @property (nonatomic, copy) NSString *busyExtensionName;
+@property (nonatomic, strong) UIBarButtonItem *updateAllItem;
 @end
 
 @implementation YKExtensionsViewController
@@ -28,11 +29,18 @@
     self.navigationController.navigationBar.barStyle = UIBarStyleBlack;
     self.navigationController.navigationBar.titleTextAttributes = @{NSForegroundColorAttributeName: YKColorPrimaryText()};
 
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"arrow.clockwise"]
-                                                                              style:UIBarButtonItemStylePlain
-                                                                             target:self
-                                                                             action:@selector(reload)];
-    self.navigationItem.rightBarButtonItem.tintColor = YKColorAccent();
+    UIBarButtonItem *reloadItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"arrow.clockwise"]
+                                                                     style:UIBarButtonItemStylePlain
+                                                                    target:self
+                                                                    action:@selector(reload)];
+    reloadItem.tintColor = YKColorAccent();
+    self.updateAllItem = [[UIBarButtonItem alloc] initWithTitle:@"Update all"
+                                                          style:UIBarButtonItemStylePlain
+                                                         target:self
+                                                         action:@selector(updateAll)];
+    self.updateAllItem.tintColor = YKColorAccent();
+    self.updateAllItem.enabled = NO;
+    self.navigationItem.rightBarButtonItems = @[reloadItem, self.updateAllItem];
 
     self.tableView = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStylePlain];
     self.tableView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -139,8 +147,57 @@
             weakSelf.entries = entries ?: @[];
             weakSelf.loadError = error;
             [weakSelf refreshEmptyState];
+            [weakSelf refreshUpdateAllState];
             [weakSelf.tableView reloadData];
         });
+    }];
+}
+
+- (NSUInteger)updatesAvailable {
+    NSUInteger count = 0;
+    for (YKExtensionEntry *entry in self.entries) {
+        if (entry.updateAvailable && entry.hasIOSBuild) { count++; }
+    }
+    return count;
+}
+
+- (void)refreshUpdateAllState {
+    NSUInteger count = self.updatesAvailable;
+    self.updateAllItem.enabled = (count > 0) && !self.loading && !self.busyExtensionName;
+    self.updateAllItem.title = count > 0
+        ? [NSString stringWithFormat:@"Update all (%lu)", (unsigned long)count]
+        : @"Update all";
+}
+
+/// Updates every installed source whose catalog build differs, then restarts
+/// the server once and refreshes the list (so the badges become "Latest").
+- (void)updateAll {
+    if (self.busyExtensionName || self.loading) { return; }
+    NSMutableArray<YKExtensionEntry *> *updates = [NSMutableArray array];
+    for (YKExtensionEntry *entry in self.entries) {
+        if (entry.updateAvailable && entry.hasIOSBuild) { [updates addObject:entry]; }
+    }
+    if (!updates.count) {
+        [self alert:@"Up to date" body:@"All installed sources are up to date."];
+        return;
+    }
+    self.busyExtensionName = @"*";
+    UIAlertController *progress = [UIAlertController alertControllerWithTitle:@"Updating sources"
+                                                                     message:[NSString stringWithFormat:@"Updating %lu source(s)…", (unsigned long)updates.count]
+                                                              preferredStyle:UIAlertControllerStyleAlert];
+    [self presentViewController:progress animated:YES completion:nil];
+    __weak typeof(self) weakSelf = self;
+    [[YKExtensionCatalog shared] installEntries:updates
+                                      completion:^(NSUInteger installed, NSUInteger failed) {
+        weakSelf.busyExtensionName = nil;
+        [progress dismissViewControllerAnimated:YES completion:^{
+            NSString *title = failed ? @"Update finished" : @"Updated";
+            NSString *body = failed
+                ? [NSString stringWithFormat:@"Updated %lu source(s); %lu failed.", (unsigned long)installed, (unsigned long)failed]
+                : [NSString stringWithFormat:@"Updated %lu source(s). The server is reloading them.", (unsigned long)installed];
+            [weakSelf alert:title body:body];
+            [weakSelf reload];
+        }];
     }];
 }
 
@@ -222,7 +279,9 @@
     status.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
     status.textAlignment = NSTextAlignmentRight;
     [status sizeToFit];
-    if (entry.installed) {
+    if (entry.updateAvailable) {
+        status.textColor = YKColorWarning();
+    } else if (entry.installed) {
         status.textColor = YKColorSuccess();
     } else if (entry.bundled) {
         status.textColor = YKColorAccent();
@@ -249,7 +308,7 @@
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:entry.displayName
                                                                    message:entry.summary
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
-    NSString *installTitle = entry.installed ? @"Reinstall / update" : @"Install";
+    NSString *installTitle = entry.updateAvailable ? @"Update" : (entry.installed ? @"Reinstall" : @"Install");
     [sheet addAction:[UIAlertAction actionWithTitle:installTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         [self installEntry:entry];
     }]];
@@ -281,7 +340,7 @@
                 [weakSelf alert:@"Install failed" body:error];
             } else {
                 [weakSelf alert:@"Installed"
-                          body:[NSString stringWithFormat:@"%@ was installed. The server is restarting to load it.", entry.displayName]];
+                          body:[NSString stringWithFormat:@"%@ was installed. The server is reloading it.", entry.displayName]];
                 [weakSelf reload];
             }
         }];

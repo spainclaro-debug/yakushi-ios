@@ -1,0 +1,26 @@
+--- a/crates/tanoshi-vm/src/extension/manager.rs
++++ b/crates/tanoshi-vm/src/extension/manager.rs
+@@ -1203,12 +1203,22 @@
+             error!("failed to run install_name_tool: {error}");
+         }
+ 
++        // iOS loads the installed plugin in place (stage_library returns
++        // plugin_path), so the worker must NOT own/delete that file: shutdown
++        // would otherwise uninstall every source. Only a copied/staged library
++        // is safe to clean up.
++        let cleanup_path = {
++            #[cfg(target_os = "ios")]
++            { None }
++            #[cfg(not(target_os = "ios"))]
++            { Some(staged_path.clone()) }
++        };
+         let worker = WorkerClient::new(
+             staged_path.clone(),
+             self.worker_path.clone(),
+             self.options.metadata_timeout,
+             self.options.max_concurrent_calls,
+-            Some(staged_path.clone()),
++            cleanup_path,
+         );
+         let (source_info, rustc_version, lib_version) = match worker.start().await {
+             Ok(metadata) => metadata,

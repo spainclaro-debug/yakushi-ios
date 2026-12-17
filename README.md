@@ -23,6 +23,39 @@ server's web UI in a `WKWebView`.
 | --- | --- |
 | ![Server sheet](docs/iphone-server-sheet.png) | ![Sources](docs/iphone-sources-github.png) |
 
+## What's new in 1.2.0
+
+* **Android 0.16.20 web UI, including Performance Mode.** The embedded web UI
+  is the 0.16.20 dist. **Settings → Performance Mode** now works exactly like
+  the Android app: the system light/dark theme is used, custom accent palettes
+  are ignored, frosted glass, blur, shadows, gradients and UI animations are
+  disabled, manga cards become plain thumbnails, appearance controls are greyed
+  out, and flat surfaces with reduced grid gaps speed up the library and
+  catalogue.
+* **System theme bridge.** The web UI now gets the real device appearance from
+  `window.TanoshiApp.isSystemDark()`, the same contract the Android app
+  provides, so Auto theme and Performance Mode follow the iPhone's light/dark
+  setting.
+* **Server parity with Android 0.16.20.** Chapter downloads work for any
+  signed-in user and cache under the server data directory (`.tempchapter`),
+  and `POST /api/extensions/reload` hot-reloads extensions, so installing or
+  updating sources no longer restarts the server.
+* **Native Performance Mode boost.** When Settings → Performance Mode is on,
+  the app raises its own and the server's scheduling priority to the highest
+  QoS class, gives both a +200 MB jetsam (RAM) limit via
+  `memorystatus_control` (the app is signed with
+  `com.apple.private.memorystatus`), and keeps the display awake so browsing
+  keeps its full 60 fps. Turning it off restores the default limit and
+  priority. The web UI itself already switches to plain (non-polaroid)
+  thumbnails, the device light/dark theme with white/black text, no
+  glass/blur/shadows and no animations.
+* **Sources: update detection and Update all.** The Sources screen compares
+  every installed dylib with the catalog's current iOS build (SHA-256, like the
+  Android app) and shows **Installed · Update available** or
+  **Installed · Latest**. A new **Update all (N)** button next to Reload
+  installs every source that has an update in one tap, then restarts the server
+  once and refreshes the list.
+
 ## What's new in 1.1.0
 
 * **Source pinning works on iOS.** The embedded web UI (Android 0.16.19) stores
@@ -61,6 +94,9 @@ built bundle over USB:
 python3 tools/install.py build/YakushiServer.app dev.spainclaro.yakushi.server
 ```
 
+The main executable is signed with `YakushiServer.entitlements`
+(`com.apple.private.memorystatus`) so Performance Mode can raise the jetsam
+RAM limit; everything else is ad-hoc signed. `tools/install.py` does both.
 It uploads the bundle to `/var/jb/Applications/`, `ldid`-signs every Mach-O in
 it, refreshes the icon cache with `uicache` and launches the app.
 
@@ -121,6 +157,8 @@ yakisiserver://backup                                    save a backup now
 yakisiserver://restore                                   open the restore file picker
 yakisiserver://restore-latest                            restore the newest backup
 yakisiserver://reload                                    reload the web UI
+yakisiserver://update-all                                update every source that has an update
+yakisiserver://performance?on=1|0                        toggle Performance Mode (same as Settings)
 ```
 
 ## Source pinning and migration
@@ -270,6 +308,11 @@ cp "$OLDPWD/patches/layout_presets.rs" \
    crates/tanoshi/src/presentation/rest/layout_presets.rs
 git apply "$OLDPWD/patches/0009-server-case-insensitive-usernames.patch"
 git apply "$OLDPWD/patches/0010-server-pinned-and-alphabetical-sources.patch"
+git apply "$OLDPWD/patches/0011-server-downloads-tempchapter.patch"
+cp "$OLDPWD/patches/extensions_reload.rs" \
+   crates/tanoshi/src/presentation/rest/extensions.rs
+git apply "$OLDPWD/patches/0012-server-extension-hot-reload.patch"
+git apply "$OLDPWD/patches/0013-server-keep-in-place-plugins-on-ios.patch"
 (cd ../ios-vendor-compress-tools && \
    git apply "$OLDPWD/patches/0002-compress-tools-build-ios.patch" && \
    git apply "$OLDPWD/patches/0003-compress-tools-locale-ios.patch")

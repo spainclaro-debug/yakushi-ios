@@ -2,6 +2,7 @@
 #import "YKRootViewController.h"
 #import "YKServerManager.h"
 #import "YKTheme.h"
+#import "YKPerformance.h"
 
 #import <AVFoundation/AVFoundation.h>
 #import <sys/resource.h>
@@ -33,6 +34,8 @@ static void YKRaiseFileDescriptorLimit(void) {
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     YKRaiseFileDescriptorLimit();
+    // Restore the saved Performance Mode boost (the web UI reports changes too).
+    [YKPerformance apply];
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     self.rootController = [[YKRootViewController alloc] init];
     self.window.rootViewController = self.rootController;
@@ -176,6 +179,16 @@ static void YKRaiseFileDescriptorLimit(void) {
         [self.rootController presentServerSheet];
     } else if ([action isEqualToString:@"reload"]) {
         [self.rootController reloadWebContent];
+    } else if ([action isEqualToString:@"update-all"]) {
+        [self.rootController updateAllSources];
+    } else if ([action isEqualToString:@"performance"]) {
+        NSURLComponents *components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+        NSString *on = @"0";
+        for (NSURLQueryItem *item in components.queryItems) {
+            if ([item.name isEqualToString:@"on"]) { on = item.value ?: @"1"; }
+        }
+        BOOL enabled = ![on isEqualToString:@"0"] && ![on.lowercaseString isEqualToString:@"false"];
+        [self.rootController setPerformanceMode:enabled];
     } else if ([action isEqualToString:@"sources"]) {
         NSString *input = nil;
         NSURLComponents *components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];

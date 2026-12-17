@@ -17,6 +17,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)restoreLatestBackupNow;
 - (void)presentSourcesWithRepositoryInput:(nullable NSString *)input;
 - (void)installSourceNamed:(NSString *)name repositoryInput:(nullable NSString *)input;
+/// Updates every installed source whose catalog build differs (deep link / Update all).
+- (void)updateAllSources;
+/// Turns the web UI's Performance Mode profile on/off (deep link).
+- (void)setPerformanceMode:(BOOL)enabled;
 
 @end
 

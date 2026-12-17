@@ -1,6 +1,8 @@
 #import "YKWebAppBridge.h"
+#import <UIKit/UIKit.h>
 #import "YKServerManager.h"
 #import "YKExtensionCatalog.h"
+#import "YKPerformance.h"
 
 static NSString *const YKCommandPrefix = @"yakushi:";
 
@@ -51,12 +53,41 @@ static NSString *const YKCommandPrefix = @"yakushi:";
          "    saveFile: function(name, mime, base64) {\n"
          "      return sendChunks('saveFileChunk', {name: name, mime: mime}, base64);\n"
          "    },\n"
-         "    installExtensions: function(payload) { call('installExtensions', payload); return 'OK'; }\n"
+         "    installExtensions: function(payload) { call('installExtensions', payload); return 'OK'; },\n"
+         "    // Performance Mode / Auto theme follow the real device appearance.\n"
+         "    isSystemDark: function() { return call('isSystemDark', '') === '1'; }\n"
          "  };\n"
+         "  // Report Performance Mode changes to the app so it can adjust its own\n"
+         "  // scheduling priority and memory limit (the web UI toggles a body class).\n"
+         "  var perfReported = null;\n"
+         "  function reportPerformance() {\n"
+         "    try {\n"
+         "      var on = !!(document.body && document.body.classList.contains('performance-mode'));\n"
+         "      if (on !== perfReported) { perfReported = on; call('setPerformanceMode', on ? '1' : '0'); }\n"
+         "    } catch (error) {}\n"
+         "  }\n"
+         "  function watchPerformance() {\n"
+         "    // Let the wasm apply its saved profile first, then report the settled\n"
+         "    // state and follow any later toggles.\n"
+         "    setTimeout(function () {\n"
+         "      reportPerformance();\n"
+         "      setInterval(reportPerformance, 400);\n"
+         "    }, 1500);\n"
+         "  }\n"
+         "  if (document.readyState === 'complete') { watchPerformance(); }\n"
+         "  else { window.addEventListener('load', watchPerformance); }\n"
          "})();\n";
     return [[WKUserScript alloc] initWithSource:script
                                  injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                               forMainFrameOnly:YES];
+}
+
+/// The real device appearance (not an app-forced style): Performance Mode and /// the Auto theme use this to pick light/dark, exactly like the Android bridge.
+- (BOOL)systemIsDark {
+    if (@available(iOS 13.0, *)) {
+        return UIScreen.mainScreen.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    }
+    return NO;
 }
 
 - (NSString *)backupsDirectory {
@@ -76,6 +107,13 @@ static NSString *const YKCommandPrefix = @"yakushi:";
     }
     if ([command isEqualToString:@"installExtensions"]) {
         [self installExtensionsWithPayload:payload];
+        return @"OK";
+    }
+    if ([command isEqualToString:@"isSystemDark"]) {
+        return [self systemIsDark] ? @"1" : @"0";
+    }
+    if ([command isEqualToString:@"setPerformanceMode"]) {
+        [YKPerformance setEnabled:[payload isEqualToString:@"1"]];
         return @"OK";
     }
     return [NSString stringWithFormat:@"ERROR|unknown command %@", command];

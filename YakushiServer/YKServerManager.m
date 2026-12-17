@@ -1,4 +1,5 @@
 #import "YKServerManager.h"
+#import "YKPerformance.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -302,6 +303,7 @@ static const NSInteger YKDefaultPort = 8080;
     }
 
     _pid = pid;
+    [YKPerformance apply];
     _stopping = NO;
     _hasEverStarted = YES;
     NSLog(@"Yakushi: started server pid=%d port=%ld home=%@", (int)pid, (long)self.port, self.dataDirectory);
@@ -409,6 +411,22 @@ static const NSInteger YKDefaultPort = 8080;
     });
 }
 
+- (void)reloadExtensionsWithCompletion:(void (^)(BOOL))completion {
+    NSURL *url = [NSURL URLWithString:[self.serverURL stringByAppendingString:@"api/extensions/reload"]];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url
+                                                          cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                      timeoutInterval:120];
+    request.HTTPMethod = @"POST";
+    [request setValue:@"Yakushi-iOS" forHTTPHeaderField:@"User-Agent"];
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            BOOL ok = !error && [(NSHTTPURLResponse *)response statusCode] >= 200
+                             && [(NSHTTPURLResponse *)response statusCode] <= 299;
+            dispatch_async(dispatch_get_main_queue(), ^{ if (completion) { completion(ok); } });
+        }];
+    [task resume];
+}
+
 - (void)restart {
     if (_pid > 0) {
         [self stop];
@@ -421,6 +439,10 @@ static const NSInteger YKDefaultPort = 8080;
         _restartAttempts = 0;
         [self start];
     }
+}
+
+- (pid_t)serverPID {
+    return _pid;
 }
 
 - (BOOL)isRunning { return _state == YKServerStateRunning; }

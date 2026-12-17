@@ -17,6 +17,7 @@ static const long long YKMinimumPluginBytes = 256 * 1024;
 @interface YKExtensionEntry ()
 @property (nonatomic, strong) NSArray<NSString *> *bundledNameList;
 @property (nonatomic, strong) NSArray<NSString *> *installedNameList;
+@property (nonatomic, assign, readwrite) BOOL updateAvailable;
 @end
 
 @implementation YKExtensionEntry
@@ -34,8 +35,11 @@ static const long long YKMinimumPluginBytes = 256 * 1024;
 }
 
 - (NSString *)statusText {
-    if (self.installed) { return self.bundled ? @"Updated" : @"Installed"; }
-    if (self.bundled) { return @"Built in"; }
+    if (self.updateAvailable) {
+        return (self.installed || self.bundled) ? @"Installed · Update available" : @"Update available";
+    }
+    if (self.installed) { return @"Installed · Latest"; }
+    if (self.bundled) { return @"Built in · Latest"; }
     return self.hasIOSBuild ? @"Not installed" : @"Android only";
 }
 
@@ -328,6 +332,7 @@ static const long long YKMinimumPluginBytes = 256 * 1024;
             }
         }
         NSArray<NSString *> *installed = userInstalled.allObjects;
+        NSDictionary<NSString *, NSString *> *manifest = [self installManifest];
         NSMutableArray<YKExtensionEntry *> *entries = [NSMutableArray array];
         for (NSDictionary *item in raw) {
             if (![item isKindOfClass:[NSDictionary class]]) { continue; }
@@ -349,9 +354,59 @@ static const long long YKMinimumPluginBytes = 256 * 1024;
             entry.repositoryLabel = repository.label;
             entry.bundledNameList = bundled;
             entry.installedNameList = installed;
+            // Update available: the catalog hash recorded when this copy was
+            // installed differs from the catalog's current iOS build. The
+            // installed dylib is ad-hoc signed on device, so its own SHA-256 no
+            // longer matches the published (unsigned) file — comparing the file
+            // directly would report every source as updatable forever.
+            NSString *installedPath = [[self installedPluginsDirectory]
+                                       stringByAppendingPathComponent:
+                                       [name stringByAppendingString:@".dylib"]];
+            BOOL present = [[NSFileManager defaultManager] fileExistsAtPath:installedPath]
+                        || entry.bundled;
+            NSString *recorded = manifest[name];
+            if (entry.iosSHA256.length && present) {
+                entry.updateAvailable =
+                    !(recorded.length && [recorded isEqualToString:entry.iosSHA256]);
+            }
             [entries addObject:entry];
         }
         completion(entries, nil);
+    }];
+}
+
+#pragma mark - Installed-copy manifest
+
+/// The catalog hash each installed dylib was downloaded from. Keyed by the
+/// installed file name (<source>.dylib). Kept in the server data directory.
+- (NSString *)manifestPath {
+    return [[YKServerManager shared].dataDirectory stringByAppendingPathComponent:@"installed_sources.json"];
+}
+
+- (NSDictionary<NSString *, NSString *> *)installManifest {
+    NSData *data = [NSData dataWithContentsOfFile:self.manifestPath];
+    if (!data) { return @{}; }
+    id object = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    return [object isKindOfClass:[NSDictionary class]] ? object : @{};
+}
+
+- (void)recordInstalledEntry:(YKExtensionEntry *)entry {
+    if (!entry.name.length || !entry.iosSHA256.length) { return; }
+    NSMutableDictionary<NSString *, NSString *> *manifest =
+        [NSMutableDictionary dictionaryWithDictionary:[self installManifest]];
+    if ([manifest[entry.name] isEqualToString:entry.iosSHA256]) { return; }
+    manifest[entry.name] = entry.iosSHA256;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:manifest
+                                                   options:NSJSONWritingPrettyPrinted
+                                                     error:nil];
+    [data writeToFile:self.manifestPath atomically:YES];
+}
+
+/// Asks the running server to re-scan the plugins directory; restarts it when
+/// the request fails (server not running), like the Android app does.
+- (void)reloadOrRestart {
+    [[YKServerManager shared] reloadExtensionsWithCompletion:^(BOOL ok) {
+        if (!ok) { [[YKServerManager shared] restart]; }
     }];
 }
 
@@ -361,7 +416,7 @@ static const long long YKMinimumPluginBytes = 256 * 1024;
             progress:(void (^)(double))progress
           completion:(void (^)(NSString *_Nullable))completion {
     [self fetchAndStoreEntry:entry progress:progress completion:^(NSString *error) {
-        if (!error) { [[YKServerManager shared] restart]; }
+        if (!error) { [self reloadOrRestart]; }
         completion(error);
     }];
 }
@@ -468,6 +523,7 @@ static const long long YKMinimumPluginBytes = 256 * 1024;
         return moveError.localizedDescription ?: @"Could not install the extension";
     }
     chmod(targetPath.fileSystemRepresentation, 0755);
+    [self recordInstalledEntry:entry];
     NSLog(@"Yakushi: installed extension %@ (%lu bytes)", entry.name, (unsigned long)data.length);
     return nil;
 }
@@ -565,7 +621,7 @@ static const long long YKMinimumPluginBytes = 256 * 1024;
              installed:(NSUInteger)installed
             completion:(void (^)(NSString *_Nullable))completion {
     if (index >= entries.count) {
-        if (installed > 0) { [[YKServerManager shared] restart]; }
+        if (installed > 0) { [self reloadOrRestart]; }
         completion(nil);
         return;
     }
@@ -580,6 +636,33 @@ static const long long YKMinimumPluginBytes = 256 * 1024;
     }];
 }
 
+- (void)installEntries:(NSArray<YKExtensionEntry *> *)entries
+            completion:(void (^)(NSUInteger installed, NSUInteger failed))completion {
+    if (!entries.count) { completion(0, 0); return; }
+    [self installEntryList:entries index:0 installed:0 failed:0 completion:completion];
+}
+
+- (void)installEntryList:(NSArray<YKExtensionEntry *> *)entries
+                   index:(NSUInteger)index
+               installed:(NSUInteger)installed
+                  failed:(NSUInteger)failed
+              completion:(void (^)(NSUInteger installed, NSUInteger failed))completion {
+    if (index >= entries.count) {
+        if (installed > 0) { [self reloadOrRestart]; }
+        completion(installed, failed);
+        return;
+    }
+    YKExtensionEntry *entry = entries[index];
+    [self fetchAndStoreEntry:entry progress:nil completion:^(NSString *error) {
+        if (error) { NSLog(@"Yakushi: could not update %@: %@", entry.name, error); }
+        else { NSLog(@"Yakushi: updated source %@", entry.name); }
+        [self installEntryList:entries index:index + 1
+                     installed:installed + (error ? 0 : 1)
+                        failed:failed + (error ? 1 : 0)
+                    completion:completion];
+    }];
+}
+
 - (void)removeEntryNamed:(NSString *)name completion:(void (^)(NSString *_Nullable))completion {
     NSString *target = [[YKServerManager shared].pluginsDirectory
                         stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.dylib", name]];
@@ -589,7 +672,14 @@ static const long long YKMinimumPluginBytes = 256 * 1024;
         completion(error.localizedDescription);
         return;
     }
-    [[YKServerManager shared] restart];
+    NSMutableDictionary<NSString *, NSString *> *manifest =
+        [NSMutableDictionary dictionaryWithDictionary:[self installManifest]];
+    if (manifest[name]) {
+        [manifest removeObjectForKey:name];
+        NSData *data = [NSJSONSerialization dataWithJSONObject:manifest options:NSJSONWritingPrettyPrinted error:nil];
+        [data writeToFile:self.manifestPath atomically:YES];
+    }
+    [self reloadOrRestart];
     completion(nil);
 }
 
