@@ -577,6 +577,8 @@ static NSString *YKUTF8String(NSData *data) {
                                        nsfw:(BOOL)nsfw
                                   languages:(NSArray<NSString *> *)languages
                                  sourceCount:(NSUInteger)sourceCount
+                                      jarURL:(NSString *)jarURL
+                                     iconURL:(NSString *)iconURL
                                   repository:(YKRepository *)repository {
     if (!name.length) { return nil; }
     YKExtensionEntry *entry = [YKExtensionEntry new];
@@ -587,6 +589,8 @@ static NSString *YKUTF8String(NSData *data) {
     entry.versionName = versionName;
     entry.nsfw = nsfw;
     entry.sourceCount = sourceCount;
+    entry.jarURL = jarURL.length ? jarURL : nil;
+    entry.iconURL = iconURL.length ? iconURL : nil;
     entry.repositoryLabel = repository.label;
     entry.bundledNameList = @[];
     entry.installedNameList = @[];
@@ -612,6 +616,8 @@ static NSString *YKUTF8String(NSData *data) {
     for (NSDictionary *item in array) {
         if (![item isKindOfClass:[NSDictionary class]]) { continue; }
         NSDictionary *resources = [item[@"resources"] isKindOfClass:[NSDictionary class]] ? item[@"resources"] : nil;
+        NSString *jarURL = [resources[@"jarUrl"] isKindOfClass:[NSString class]] ? resources[@"jarUrl"] : @"";
+        NSString *iconURL = [resources[@"iconUrl"] isKindOfClass:[NSString class]] ? resources[@"iconUrl"] : @"";
         NSString *name = [item[@"name"] isKindOfClass:[NSString class]] ? item[@"name"] : @"";
         NSString *packageName = [item[@"packageName"] isKindOfClass:[NSString class]] ? item[@"packageName"]
             : ([item[@"pkg"] isKindOfClass:[NSString class]] ? item[@"pkg"] : @"");
@@ -639,6 +645,8 @@ static NSString *YKUTF8String(NSData *data) {
                                                           nsfw:nsfw
                                                      languages:[self distinctLowercase:languages]
                                                     sourceCount:sources.count
+                                                         jarURL:jarURL
+                                                        iconURL:iconURL
                                                     repository:repository];
         if (entry) { [entries addObject:entry]; }
     }
@@ -697,6 +705,7 @@ static NSString *YKUTF8String(NSData *data) {
 - (YKExtensionEntry *)keiyoushiEntryFromProtobufExtension:(NSData *)data
                                                repository:(YKRepository *)repository {
     NSString *name = @"", *packageName = @"", *versionName = @"", *extensionLib = @"";
+    NSString *jarURL = @"", *iconURL = @"";
     BOOL nsfw = NO;
     NSMutableArray<NSString *> *languages = [NSMutableArray array];
     NSUInteger sourceCount = 0;
@@ -710,7 +719,23 @@ static NSString *YKUTF8String(NSData *data) {
             switch (field) {
                 case 1: name = YKUTF8String(value); break;
                 case 2: packageName = YKUTF8String(value); break;
-                case 3: break; // resources (APK URL) — not needed for browsing
+                case 3: { // resources: apkUrl (1), iconUrl (2), jarUrl (501)
+                    YKProtoReader *resources = [[YKProtoReader alloc] initWithData:value];
+                    while ([resources hasMore]) {
+                        uint64_t rt = [resources varint];
+                        uint64_t rf = rt >> 3;
+                        uint64_t rw = rt & 7;
+                        if (rw == 2) {
+                            NSData *rv = [resources bytes];
+                            if (rf == 2) { iconURL = YKUTF8String(rv); }
+                            else if (rf == 501) { jarURL = YKUTF8String(rv); }
+                        } else if (rw == 0) { [resources varint]; }
+                        else if (rw == 1) { [resources skip:8]; }
+                        else if (rw == 5) { [resources skip:4]; }
+                        else { break; }
+                    }
+                    break;
+                }
                 case 4: extensionLib = YKUTF8String(value); break;
                 case 6: versionName = YKUTF8String(value); break;
                 case 8: {
@@ -750,6 +775,8 @@ static NSString *YKUTF8String(NSData *data) {
                                    nsfw:nsfw
                               languages:[self distinctLowercase:languages]
                              sourceCount:sourceCount
+                                  jarURL:jarURL
+                                 iconURL:iconURL
                              repository:repository];
 }
 

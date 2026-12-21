@@ -23,6 +23,31 @@ server's web UI in a `WKWebView`.
 | --- | --- |
 | ![Server sheet](docs/iphone-server-sheet.png) | ![Sources](docs/iphone-sources-github.png) |
 
+## What's new in 1.5.0
+
+* **Keiyoushi/Tachiyomi extensions now run on iOS.** The app embeds **OpenJDK Mobile Zero**
+  (the official `openjdk-mobile/ios-tools` snapshot) together with the open-source
+  Tachiyomi extension host and Suwayomi AndroidCompat shims from
+  [TachiyomiAZ](https://github.com/az4521/TachiyomiAZ) / `tachiyomiazios`, and loads
+  the **JVM JAR** builds that Keiyoushi publishes (`jarUrl`, field 501 of `index.pb`).
+* **Server bridge.** A loopback HTTP bridge (`YKKeiyoushiBridge`) inside the app exposes
+  the extension host; the Rust server registers every Keiyoushi source as a
+  `keiyoushi` source (`Source.sourceKind`), so the web UI lists them with the
+  `(keiyoushi)` tag and the app's Sources screen shows them alongside the Tanoshi
+  dylib sources. Browse, search, manga details, chapters, pages and images all work
+  (verified with MangaDex and Asura Scans on an iPhone 7 Plus).
+* **Install from the Keiyoushi repository.** The Sources screen downloads an
+  extension's JAR, stores it in `<data>/keiyoushi` and reloads the JVM; the Installed
+  tab lists installed Keiyoushi extensions, supports Update / Reinstall / Remove, and
+  **Update all** handles both kinds.
+* **JVM setup** (`tools/fetch_jvm_runtime.py`): downloads the prebuilt OpenJDK
+  framework and matching Java 27 `java.base` image plus the TachiyomiAZ extension host,
+  mobile shims and AndroidCompat JARs. The runtime is not committed (~85 MB); the app
+  starts the VM once per process and the VM's `java.home` is the bundle's
+  `lib` symlink to `java_bundle`.
+* The earlier browse-only Keiyoushi behaviour is superseded: the `index.pb` parser now
+  reads the `jarUrl` and icon URL as well.
+
 ## What's new in 1.4.0
 
 * **Keiyoushi/Tachiyomi repository support (catalogue browsing).** The iOS app can
@@ -362,6 +387,7 @@ cp "$OLDPWD/patches/extensions_reload.rs" \
 git apply "$OLDPWD/patches/0012-server-extension-hot-reload.patch"
 git apply "$OLDPWD/patches/0013-server-keep-in-place-plugins-on-ios.patch"
 git apply "$OLDPWD/patches/0014-server-0.16.21-graphql-sources.patch"
+git apply "$OLDPWD/patches/0015-server-keiyoushi-jvm-bridge.patch"
 (cd ../ios-vendor-compress-tools && \
    git apply "$OLDPWD/patches/0002-compress-tools-build-ios.patch" && \
    git apply "$OLDPWD/patches/0003-compress-tools-locale-ios.patch")

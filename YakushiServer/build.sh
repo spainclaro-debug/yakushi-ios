@@ -59,7 +59,7 @@ fi
     "$HERE"/YKServerManager.m "$HERE"/YKServerViewController.m \
     "$HERE"/YKSettingsViewController.m "$HERE"/YKLogViewController.m "$HERE"/YKExtensionsViewController.m \
     "$HERE"/YKExtensionCatalog.m "$HERE"/YKWebAppBridge.m "$HERE"/YKWebSession.m "$HERE"/YKPerformance.m \
-    "$HERE"/YKTheme.m "$HERE"/YKPlatformVersion.m "$HERE"/YKQRCode.m "$HERE"/YKJVM.m \
+    "$HERE"/YKTheme.m "$HERE"/YKPlatformVersion.m "$HERE"/YKQRCode.m "$HERE"/YKJVM.m "$HERE"/YKKeiyoushiBridge.m \
     "$HERE"/vendor/qrcodegen.c "$HERE"/vendor/jvm/YKJVMRetain.c "${JVM_OBJECTS[@]}" "${JVM_LINK[@]}" \
     -o "$OUT/YakushiServer"
 

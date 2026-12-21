@@ -4,6 +4,7 @@
 #import "YKTheme.h"
 #import "YKPerformance.h"
 #import "YKJVM.h"
+#import "YKKeiyoushiBridge.h"
 
 #import <AVFoundation/AVFoundation.h>
 #import <sys/resource.h>
@@ -60,6 +61,7 @@ static void YKRaiseFileDescriptorLimit(void) {
             NSString *response = [[YKJVM shared] dispatchJSON:@"{\"operation\":\"ping\"}"
                                                          error:&jvmError];
             NSLog(@"Yakushi: JVM ready (ping: %@)", response ?: jvmError.localizedDescription);
+            [[YKKeiyoushiBridge shared] start];
         } else {
             NSLog(@"Yakushi: JVM unavailable: %@", jvmError.localizedDescription);
         }

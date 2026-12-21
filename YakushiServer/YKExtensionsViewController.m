@@ -2,6 +2,7 @@
 #import "YKExtensionCatalog.h"
 #import "YKServerManager.h"
 #import "YKTheme.h"
+#import "YKKeiyoushiBridge.h"
 
 #pragma mark - Tag picker
 
@@ -329,11 +330,46 @@
     return [[self currentOrigin] isEqualToString:@"keiyoushi"];
 }
 
+- (BOOL)isKeiyoushiEntry:(YKExtensionEntry *)entry {
+    return [entry.sourceKind isEqualToString:@"keiyoushi"];
+}
+
+- (BOOL)keiyoushiEntryInstalled:(YKExtensionEntry *)entry {
+    if (![self isKeiyoushiEntry:entry] || !entry.packageName.length) { return NO; }
+    return [[YKKeiyoushiBridge shared] jarPathForPackage:entry.packageName] != nil;
+}
+
+- (BOOL)keiyoushiEntryUpdateAvailable:(YKExtensionEntry *)entry {
+    if (![self keiyoushiEntryInstalled:entry] || !entry.versionName.length) { return NO; }
+    NSString *recorded = [YKKeiyoushiBridge shared].installedVersions[entry.packageName];
+    return recorded.length && ![recorded isEqualToString:entry.versionName];
+}
+
+/// Update state for either kind of extension (Tanoshi dylib or Keiyoushi JAR).
+- (BOOL)entryHasUpdate:(YKExtensionEntry *)entry {
+    if ([self isKeiyoushiEntry:entry]) { return [self keiyoushiEntryUpdateAvailable:entry]; }
+    return entry.updateAvailable && entry.hasIOSBuild;
+}
+
+/// Status shown on the right of a source cell.
+- (NSString *)statusTextForEntry:(YKExtensionEntry *)entry {
+    if ([self isKeiyoushiEntry:entry]) {
+        if (![self keiyoushiEntryInstalled:entry]) { return @"Not installed"; }
+        return [self keiyoushiEntryUpdateAvailable:entry]
+            ? @"Installed · Update available" : @"Installed · Latest";
+    }
+    return entry.statusText;
+}
+
 - (NSArray<YKExtensionEntry *> *)installedEntries {
     NSMutableArray<YKExtensionEntry *> *result = [NSMutableArray array];
     NSString *query = self.searchText.lowercaseString;
     for (YKExtensionEntry *entry in self.entries) {
-        if (!entry.installed && !entry.bundled) { continue; }
+        if ([self isKeiyoushiEntry:entry]) {
+            if (![self keiyoushiEntryInstalled:entry]) { continue; }
+        } else if (!entry.installed && !entry.bundled) {
+            continue;
+        }
         if (query.length &&
             ![entry.name.lowercaseString containsString:query] &&
             ![entry.displayName.lowercaseString containsString:query]) { continue; }
@@ -353,6 +389,7 @@
         BOOL browseOnly = [entry.sourceKind isEqualToString:@"keiyoushi"];
         if (!entry.hasIOSBuild && !browseOnly) { continue; }
         if (entry.installed || entry.bundled) { continue; }
+        if (browseOnly && [self keiyoushiEntryInstalled:entry]) { continue; }
         if (query.length &&
             ![entry.name.lowercaseString containsString:query] &&
             ![entry.displayName.lowercaseString containsString:query] &&
@@ -377,7 +414,7 @@
 - (NSArray<YKExtensionEntry *> *)updateEntries {
     NSMutableArray<YKExtensionEntry *> *result = [NSMutableArray array];
     for (YKExtensionEntry *entry in self.entries) {
-        if (entry.updateAvailable && entry.hasIOSBuild) { [result addObject:entry]; }
+        if ([self entryHasUpdate:entry]) { [result addObject:entry]; }
     }
     return result;
 }
@@ -489,8 +526,13 @@
 
 - (NSString *)badgeTextForEntry:(YKExtensionEntry *)entry {
     NSMutableArray<NSString *> *badges = [NSMutableArray array];
-    if (entry.installed) { [badges addObject:@"User-installed"]; }
-    else if (entry.bundled) { [badges addObject:@"Bundled"]; }
+    if ([self isKeiyoushiEntry:entry]) {
+        if ([self keiyoushiEntryInstalled:entry]) { [badges addObject:@"Installed"]; }
+    } else if (entry.installed) {
+        [badges addObject:@"User-installed"];
+    } else if (entry.bundled) {
+        [badges addObject:@"Bundled"];
+    }
     [badges addObject:[NSString stringWithFormat:@"(%@)", entry.sourceKind.length ? entry.sourceKind : @"tanoshi"]];
     if (entry.nsfw) { [badges addObject:@"NSFW"]; }
     for (NSString *language in entry.languages) {
@@ -501,6 +543,14 @@
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (self.tab == 0 && indexPath.row == 0) {
+        if ([self isKeiyoushiRepository]) {
+            UITableViewCell *cell = [self actionCellWithTitle:@"Keiyoushi JARs — remove each source from its row"
+                                                 inTableView:tableView];
+            cell.textLabel.textColor = YKColorSecondaryText();
+            cell.textLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            return cell;
+        }
         UITableViewCell *cell = [self actionCellWithTitle:@"Uninstall all from Tanoshi" inTableView:tableView];
         cell.textLabel.textColor = YKColorDanger();
         return cell;
@@ -561,15 +611,15 @@
     cell.detailTextLabel.alpha = entry.hasIOSBuild ? 1.0 : 0.45;
 
     UILabel *status = (UILabel *)cell.accessoryView;
-    status.text = entry.statusText;
+    status.text = [self statusTextForEntry:entry];
     status.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
     status.textAlignment = NSTextAlignmentRight;
     [status sizeToFit];
     if (entry.disabled) {
         status.textColor = YKColorSecondaryText();
-    } else if (entry.updateAvailable) {
+    } else if ([self entryHasUpdate:entry]) {
         status.textColor = YKColorWarning();
-    } else if (entry.installed) {
+    } else if (entry.installed || entry.bundled || [self keiyoushiEntryInstalled:entry]) {
         status.textColor = YKColorSuccess();
     } else {
         status.textColor = YKColorSecondaryText();
@@ -582,7 +632,7 @@
     if (self.busyExtensionName || self.bulkBusy) { return; }
 
     if (self.tab == 0 && indexPath.row == 0) {
-        [self promptUninstallAll];
+        if (![self isKeiyoushiRepository]) { [self promptUninstallAll]; }
         return;
     }
     if (self.tab == 1 && indexPath.section == 0) {
@@ -612,7 +662,23 @@
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:entry.displayName
                                                                    message:entry.summary
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
-    if (entry.hasIOSBuild) {
+    if ([self isKeiyoushiEntry:entry]) {
+        if (entry.jarURL.length) {
+            BOOL installed = [self keiyoushiEntryInstalled:entry];
+            BOOL update = [self keiyoushiEntryUpdateAvailable:entry];
+            NSString *title = installed ? (update ? @"Update" : @"Reinstall") : @"Install";
+            [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                [self installKeiyoushiEntry:entry];
+            }]];
+        } else {
+            [sheet addAction:[UIAlertAction actionWithTitle:@"No JAR build in this repository" style:UIAlertActionStyleCancel handler:nil]];
+        }
+        if ([self keiyoushiEntryInstalled:entry]) {
+            [sheet addAction:[UIAlertAction actionWithTitle:@"Remove" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+                [self removeKeiyoushiEntry:entry];
+            }]];
+        }
+    } else if (entry.hasIOSBuild) {
         NSString *installTitle = entry.updateAvailable ? @"Update" : (entry.installed ? @"Reinstall" : @"Install");
         [sheet addAction:[UIAlertAction actionWithTitle:installTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
             [self installEntry:entry];
@@ -816,6 +882,70 @@
     }];
 }
 
+#pragma mark - Keiyoushi JARs
+
+/// Downloads the extension's JVM JAR and hands it to the embedded JVM bridge.
+- (void)installKeiyoushiEntry:(YKExtensionEntry *)entry {
+    if (!entry.jarURL.length || !entry.packageName.length) {
+        [self alert:@"Install failed" body:@"This extension has no JAR build in the repository."];
+        return;
+    }
+    if (self.busyExtensionName) { return; }
+    self.busyExtensionName = entry.name;
+    [self refreshUpdateAllState];
+    UIAlertController *progress = [UIAlertController alertControllerWithTitle:@"Installing"
+                                                                     message:[NSString stringWithFormat:@"Downloading %@…", entry.displayName]
+                                                              preferredStyle:UIAlertControllerStyleAlert];
+    [self presentViewController:progress animated:YES completion:nil];
+
+    __weak typeof(self) weakSelf = self;
+    NSURL *url = [NSURL URLWithString:entry.jarURL];
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithURL:url
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        BOOL failed = error != nil || data.length == 0 ||
+            ([response isKindOfClass:[NSHTTPURLResponse class]] &&
+             (((NSHTTPURLResponse *)response).statusCode < 200 || ((NSHTTPURLResponse *)response).statusCode > 299));
+        if (failed) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                weakSelf.busyExtensionName = nil;
+                [progress dismissViewControllerAnimated:YES completion:^{
+                    [weakSelf alert:@"Install failed" body:error.localizedDescription ?: @"Could not download the extension JAR"];
+                }];
+            });
+            return;
+        }
+        NSString *temp = [NSTemporaryDirectory()
+                          stringByAppendingPathComponent:[entry.packageName stringByAppendingString:@".jar"]];
+        [data writeToFile:temp atomically:YES];
+        [[YKKeiyoushiBridge shared] installJarAtPath:temp completion:^(NSString *installError) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                weakSelf.busyExtensionName = nil;
+                [progress dismissViewControllerAnimated:YES completion:^{
+                    if (installError) {
+                        [weakSelf alert:@"Install failed" body:installError];
+                    } else {
+                        [[YKKeiyoushiBridge shared] recordInstalledVersion:entry.versionName
+                                                                 forPackage:entry.packageName];
+                        [weakSelf alert:@"Installed"
+                                  body:[NSString stringWithFormat:@"%@ was installed. The JVM is loading it as a Keiyoushi source.", entry.displayName]];
+                        [weakSelf reload];
+                    }
+                }];
+            });
+        }];
+    }];
+    [task resume];
+}
+
+- (void)removeKeiyoushiEntry:(YKExtensionEntry *)entry {
+    NSString *path = [[YKKeiyoushiBridge shared] jarPathForPackage:entry.packageName];
+    if (path) { [NSFileManager.defaultManager removeItemAtPath:path error:nil]; }
+    [[YKKeiyoushiBridge shared] forgetInstalledPackage:entry.packageName];
+    [[YKKeiyoushiBridge shared] reload];
+    [self alert:@"Removed" body:[NSString stringWithFormat:@"%@ was removed.", entry.displayName]];
+    [self reload];
+}
+
 #pragma mark - Update all
 
 - (void)updateAll {
@@ -831,9 +961,15 @@
                                                                      message:[NSString stringWithFormat:@"Updating %lu source(s)…", (unsigned long)updates.count]
                                                               preferredStyle:UIAlertControllerStyleAlert];
     [self presentViewController:progress animated:YES completion:nil];
+    NSMutableArray<YKExtensionEntry *> *tanoshiUpdates = [NSMutableArray array];
+    NSMutableArray<YKExtensionEntry *> *keiyoushiUpdates = [NSMutableArray array];
+    for (YKExtensionEntry *entry in updates) {
+        if ([self isKeiyoushiEntry:entry]) { [keiyoushiUpdates addObject:entry]; }
+        else { [tanoshiUpdates addObject:entry]; }
+    }
     __weak typeof(self) weakSelf = self;
-    [[YKExtensionCatalog shared] installEntries:updates completion:^(NSUInteger installed, NSUInteger failed) {
-        weakSelf.busyExtensionName = @"*";
+    void (^finish)(NSUInteger, NSUInteger) = ^(NSUInteger installed, NSUInteger failed) {
+        weakSelf.busyExtensionName = nil;
         [progress dismissViewControllerAnimated:YES completion:^{
             NSString *body = failed
                 ? [NSString stringWithFormat:@"Updated %lu source(s); %lu failed.", (unsigned long)installed, (unsigned long)failed]
@@ -841,8 +977,34 @@
             [weakSelf alert:failed ? @"Update finished" : @"Updated" body:body];
             [weakSelf reload];
         }];
-        weakSelf.busyExtensionName = nil;
-    }];
+    };
+    void (^updateKeiyoushi)(NSUInteger) = ^(NSUInteger index) {
+        if (index >= keiyoushiUpdates.count) {
+            finish(tanoshiUpdates.count + keiyoushiUpdates.count, 0);
+            return;
+        }
+        YKExtensionEntry *entry = keiyoushiUpdates[index];
+        NSURL *url = [NSURL URLWithString:entry.jarURL ?: @""];
+        [[[NSURLSession sharedSession] dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            if (error || !data.length) { updateKeiyoushi(index + 1); return; }
+            NSString *temp = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                              [entry.packageName stringByAppendingString:@".jar"]];
+            [data writeToFile:temp atomically:YES];
+            [[YKKeiyoushiBridge shared] installJarAtPath:temp completion:^(NSString *installError) {
+                if (!installError) {
+                    [[YKKeiyoushiBridge shared] recordInstalledVersion:entry.versionName forPackage:entry.packageName];
+                }
+                updateKeiyoushi(index + 1);
+            }];
+        }] resume];
+    };
+    if (tanoshiUpdates.count) {
+        [[YKExtensionCatalog shared] installEntries:tanoshiUpdates completion:^(NSUInteger installed, NSUInteger failed) {
+            updateKeiyoushi(0);
+        }];
+    } else {
+        updateKeiyoushi(0);
+    }
 }
 
 #pragma mark - Repositories

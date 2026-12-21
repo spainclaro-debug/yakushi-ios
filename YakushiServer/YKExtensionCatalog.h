@@ -34,6 +34,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL nsfw;
 /// Number of sources included in a Keiyoushi extension bundle.
 @property (nonatomic, assign) NSUInteger sourceCount;
+/// JVM class JAR published for a Keiyoushi extension (field 501 of index.pb).
+@property (nonatomic, copy, nullable) NSString *jarURL;
+/// Icon URL published for a Keiyoushi extension.
+@property (nonatomic, copy, nullable) NSString *iconURL;
 
 /// Yes when this entry has an installable arm64 iOS build.
 @property (nonatomic, readonly) BOOL hasIOSBuild;

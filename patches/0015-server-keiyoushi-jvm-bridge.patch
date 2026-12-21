@@ -1,0 +1,750 @@
+diff -ruN before-src/tree/crates/tanoshi/src/domain/entities/source.rs after-src2/crates/tanoshi/src/domain/entities/source.rs
+--- a/crates/tanoshi/src/domain/entities/source.rs	2026-12-21 11:17:44.449747609 +0800
++++ b/crates/tanoshi/src/domain/entities/source.rs	2026-12-21 11:17:44.765055796 +0800
+@@ -10,6 +10,9 @@
+     /// Language codes the source supports (e.g. `en`, `ja`, `all`). Mirrors the
+     /// `languages` field the web UI reads for source tags and tag pickers.
+     pub languages: Vec<String>,
++    /// Origin of the source: `tanoshi` for dylib extensions, `keiyoushi` for
++    /// sources proxied from the in-app JVM extension host.
++    pub source_kind: String,
+ }
+ 
+ /// Normalises the extension `Lang` value into the string list the GraphQL API
+@@ -34,6 +37,7 @@
+             icon: s.icon.to_string(),
+             has_update: false,
+             languages: lang_to_vec(&s.languages),
++            source_kind: "tanoshi".to_string(),
+         }
+     }
+ }
+diff -ruN before-src/tree/crates/tanoshi/src/infrastructure/domain/repositories/source.rs after-src2/crates/tanoshi/src/infrastructure/domain/repositories/source.rs
+--- a/crates/tanoshi/src/infrastructure/domain/repositories/source.rs	2026-12-21 11:17:44.450670469 +0800
++++ b/crates/tanoshi/src/infrastructure/domain/repositories/source.rs	2026-12-21 11:17:44.773746033 +0800
+@@ -51,6 +51,14 @@
+             .map(Into::into)
+             .collect::<Vec<Source>>();
+ 
++        // Keiyoushi sources are proxied by the in-app JVM bridge. Mark them so
++        // the web UI can show the (keiyoushi) origin tag.
++        for source in &mut sources {
++            if self.extension_manager.is_keiyoushi_source(source.id) {
++                source.source_kind = "keiyoushi".to_string();
++            }
++        }
++
+         // Catalogue and migration pickers list the installed sources in the
+         // order returned here, so keep them alphabetical by name (with the id
+         // as a deterministic tie-breaker).
+@@ -94,6 +102,7 @@
+                     .as_ref()
+                     .map(crate::domain::entities::source::lang_to_vec)
+                     .unwrap_or_default(),
++                source_kind: "tanoshi".to_string(),
+             });
+         }
+ 
+diff -ruN before-src/tree/crates/tanoshi/src/presentation/graphql/source.rs after-src2/crates/tanoshi/src/presentation/graphql/source.rs
+--- a/crates/tanoshi/src/presentation/graphql/source.rs	2026-12-21 11:17:44.451761327 +0800
++++ b/crates/tanoshi/src/presentation/graphql/source.rs	2026-12-21 11:17:44.782745989 +0800
+@@ -22,6 +22,8 @@
+     pub has_update: bool,
+     #[serde(default)]
+     pub languages: Vec<String>,
++    #[serde(default)]
++    pub source_kind: String,
+ }
+ 
+ impl From<crate::domain::entities::source::Source> for Source {
+@@ -36,6 +38,7 @@
+             icon: s.icon,
+             has_update: s.has_update,
+             languages: s.languages,
++            source_kind: s.source_kind,
+         }
+     }
+ }
+@@ -71,11 +74,14 @@
+         self.languages.clone()
+     }
+ 
+-    /// Where the source comes from. The iOS server runs Tanoshi extensions
+-    /// only (the Android Keiyoushi bridge has no iOS runtime), so every source
+-    /// is a Tanoshi source; the field keeps the web UI's origin tags working.
++    /// Where the source comes from: `tanoshi` for dylib extensions or
++    /// `keiyoushi` for sources proxied from the embedded JVM.
+     async fn source_kind(&self) -> String {
+-        "tanoshi".to_string()
++        if self.source_kind.is_empty() {
++            "tanoshi".to_string()
++        } else {
++            self.source_kind.clone()
++        }
+     }
+ 
+     async fn filters(&self, ctx: &Context<'_>) -> Result<InputList> {
+diff -ruN before-src/tree/crates/tanoshi-vm/src/extension/bridge.rs after-src2/crates/tanoshi-vm/src/extension/bridge.rs
+--- a/crates/tanoshi-vm/src/extension/bridge.rs	1970-01-01 08:00:00.000000000 +0800
++++ b/crates/tanoshi-vm/src/extension/bridge.rs	2026-12-21 11:17:44.729462422 +0800
+@@ -0,0 +1,472 @@
++//! Keiyoushi/Tachiyomi sources hosted by the iOS app's embedded JVM.
++//!
++//! The app runs an OpenJDK Mobile VM with the Tachiyomi extension host and
++//! exposes it over a loopback HTTP bridge (`keiyoushi-bridge.json` in the
++//! plugins directory holds the port). Each source it reports is registered
++//! here as an in-process [`Extension`] that proxies to that bridge.
++
++use std::{
++    collections::HashMap,
++    io::{Read, Write},
++    net::TcpStream,
++    path::Path,
++    sync::Mutex,
++    time::Duration,
++};
++
++use anyhow::{Context, Result, anyhow, bail};
++use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
++use bytes::Bytes;
++use serde::Deserialize;
++use tanoshi_lib::prelude::{ChapterInfo, Extension, Input, Lang, MangaInfo, SourceInfo};
++
++pub const MANIFEST_FILE: &str = "keiyoushi-bridge.json";
++/// Synthetic plugin path prefix for bridge sources (also used for source kind).
++pub const PLUGIN_PREFIX: &str = "keiyoushi://";
++const SYNTHETIC_PREFIX: &str = "http://keiyoushi.local/";
++
++#[derive(Deserialize)]
++struct Manifest {
++    port: u16,
++}
++
++#[derive(Deserialize, Clone)]
++pub struct BridgeSourceDescriptor {
++    pub id: String,
++    pub name: String,
++    #[serde(default)]
++    pub lang: String,
++    #[serde(default)]
++    pub url: String,
++    #[serde(rename = "supportsLatest", default)]
++    pub supports_latest: bool,
++    #[serde(rename = "extensionId", default)]
++    pub extension_id: String,
++    #[serde(rename = "extensionName", default)]
++    pub extension_name: String,
++    #[serde(default)]
++    pub version: String,
++    #[serde(rename = "versionCode", default)]
++    pub version_code: String,
++    #[serde(default)]
++    pub nsfw: bool,
++    #[serde(default)]
++    pub icon: String,
++}
++
++#[derive(Deserialize)]
++struct SourcesResponse {
++    #[serde(default)]
++    sources: Vec<BridgeSourceDescriptor>,
++}
++
++#[derive(Deserialize)]
++struct Envelope {
++    success: bool,
++    result: Option<String>,
++    error: Option<String>,
++}
++
++#[derive(Deserialize)]
++#[serde(rename_all = "camelCase")]
++struct BridgeManga {
++    url: String,
++    title: String,
++    #[serde(rename = "thumbnailURL", default)]
++    thumbnail_url: Option<String>,
++    #[serde(default)]
++    artist: Option<String>,
++    #[serde(default)]
++    author: Option<String>,
++    #[serde(default)]
++    status: i64,
++    #[serde(default)]
++    description: Option<String>,
++    #[serde(default)]
++    genre: Option<String>,
++}
++
++#[derive(Deserialize)]
++#[serde(rename_all = "camelCase")]
++struct BridgeMangaPage {
++    #[serde(default)]
++    mangas: Vec<BridgeManga>,
++    #[serde(default)]
++    has_next_page: bool,
++}
++
++#[derive(Deserialize)]
++#[serde(rename_all = "camelCase")]
++struct BridgeChapter {
++    url: String,
++    #[serde(default)]
++    name: String,
++    #[serde(default)]
++    chapter_number: Option<f64>,
++    #[serde(default)]
++    scanlator: Option<String>,
++    #[serde(default)]
++    date_upload: i64,
++}
++
++#[derive(Deserialize)]
++struct BridgeMangaUpdate {
++    manga: BridgeManga,
++    #[serde(default)]
++    chapters: Vec<BridgeChapter>,
++}
++
++#[derive(Deserialize)]
++#[serde(rename_all = "camelCase")]
++struct BridgePage {
++    #[serde(default)]
++    url: String,
++    #[serde(rename = "imageURL", default)]
++    image_url: Option<String>,
++}
++
++/// Reads the bridge port written by the iOS app.
++pub fn manifest_port(plugin_dir: &Path) -> Option<u16> {
++    let contents = std::fs::read_to_string(plugin_dir.join(MANIFEST_FILE)).ok()?;
++    let manifest: Manifest = serde_json::from_str(&contents).ok()?;
++    Some(manifest.port)
++}
++
++/// Fetches the source list from the bridge. `Ok(None)` means the bridge is not
++/// configured (no manifest) — not an error.
++pub fn fetch_sources(plugin_dir: &Path) -> Result<Option<(u16, Vec<BridgeSourceDescriptor>)>> {
++    let Some(port) = manifest_port(plugin_dir) else {
++        return Ok(None);
++    };
++    let (status, _content_type, body) = http_request(port, "GET", "/sources", None, Duration::from_secs(30))
++        .context("requesting Keiyoushi bridge source list")?;
++    if status != 200 {
++        bail!("Keiyoushi bridge /sources returned HTTP {status}");
++    }
++    let response: SourcesResponse =
++        serde_json::from_slice(&body).context("parsing Keiyoushi bridge /sources")?;
++    Ok(Some((port, response.sources)))
++}
++
++fn http_request(
++    port: u16,
++    method: &str,
++    path: &str,
++    body: Option<&[u8]>,
++    timeout: Duration,
++) -> Result<(u16, String, Vec<u8>)> {
++    let mut stream = TcpStream::connect_timeout(
++        &format!("127.0.0.1:{port}").parse()?,
++        Duration::from_secs(5),
++    )?;
++    stream.set_read_timeout(Some(timeout))?;
++    stream.set_write_timeout(Some(timeout))?;
++    let payload = body.unwrap_or(&[]);
++    let mut request = format!(
++        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nAccept: */*\r\n"
++    )
++    .into_bytes();
++    if body.is_some() {
++        request.extend_from_slice(b"Content-Type: application/json\r\n");
++    }
++    request.extend_from_slice(format!("Content-Length: {}\r\n\r\n", payload.len()).as_bytes());
++    request.extend_from_slice(payload);
++    stream.write_all(&request)?;
++    stream.flush()?;
++
++    let mut raw = Vec::new();
++    stream.read_to_end(&mut raw)?;
++    let header_end = raw
++        .windows(4)
++        .position(|window| window == b"\r\n\r\n")
++        .ok_or_else(|| anyhow!("bridge response has no header terminator"))?;
++    let head = String::from_utf8_lossy(&raw[..header_end]).into_owned();
++    let mut lines = head.split("\r\n");
++    let status = lines
++        .next()
++        .and_then(|line| line.split_whitespace().nth(1))
++        .and_then(|code| code.parse::<u16>().ok())
++        .unwrap_or(0);
++    let mut content_type = String::new();
++    let mut content_length: Option<usize> = None;
++    for line in lines {
++        if let Some((key, value)) = line.split_once(':') {
++            let key = key.trim().to_ascii_lowercase();
++            if key == "content-type" {
++                content_type = value.trim().to_string();
++            } else if key == "content-length" {
++                content_length = value.trim().parse().ok();
++            }
++        }
++    }
++    let body_start = header_end + 4;
++    let mut body = raw[body_start..].to_vec();
++    if let Some(length) = content_length {
++        body.truncate(length.min(body.len()));
++    }
++    Ok((status, content_type, body))
++}
++
++fn post(port: u16, path: &str, request: &serde_json::Value, timeout: Duration) -> Result<Envelope> {
++    let body = serde_json::to_vec(request)?;
++    let (status, _content_type, response) = http_request(port, "POST", path, Some(&body), timeout)
++        .with_context(|| format!("calling Keiyoushi bridge {path}"))?;
++    if status != 200 {
++        bail!("Keiyoushi bridge {path} returned HTTP {status}");
++    }
++    serde_json::from_slice::<Envelope>(&response).with_context(|| format!("parsing {path} response"))
++}
++
++fn result_json<T: for<'de> Deserialize<'de>>(envelope: &Envelope, what: &str) -> Result<T> {
++    if !envelope.success {
++        bail!(
++            "{what} failed: {}",
++            envelope.error.clone().unwrap_or_else(|| "unknown error".to_string())
++        );
++    }
++    let result = envelope
++        .result
++        .as_ref()
++        .ok_or_else(|| anyhow!("{what} returned no result"))?;
++    serde_json::from_str::<T>(result).with_context(|| format!("parsing {what} result"))
++}
++
++/// Picks the image extension for the synthetic page URL so the server can set
++/// the right content type (it reads the extension from the URL).
++fn image_extension(image_url: &Option<String>, page_url: &str) -> String {
++    for candidate in [image_url.as_deref(), Some(page_url)] {
++        let Some(value) = candidate else { continue };
++        let Some((_, extension)) = value.rsplit_once('.') else { continue };
++        let extension: String = extension
++            .chars()
++            .take_while(|character| character.is_ascii_alphanumeric())
++            .collect();
++        match extension.to_ascii_lowercase().as_str() {
++            "jpg" => return "jpg".to_string(),
++            "jpeg" => return "jpeg".to_string(),
++            "png" => return "png".to_string(),
++            "gif" => return "gif".to_string(),
++            "bmp" => return "bmp".to_string(),
++            "webp" => return "webp".to_string(),
++            _ => {}
++        }
++    }
++    "jpg".to_string()
++}
++
++fn status_name(status: i64) -> Option<String> {
++    match status {
++        1 => Some("Ongoing".to_string()),
++        2 => Some("Completed".to_string()),
++        3 => Some("Licensed".to_string()),
++        4 => Some("Publishing Finished".to_string()),
++        5 => Some("Cancelled".to_string()),
++        6 => Some("On Hiatus".to_string()),
++        _ => None,
++    }
++}
++
++fn map_manga(source_id: i64, manga: BridgeManga) -> MangaInfo {
++    let mut author = Vec::new();
++    if let Some(value) = manga.author.as_deref().or(manga.artist.as_deref()) {
++        if !value.trim().is_empty() {
++            author.push(value.trim().to_string());
++        }
++    }
++    let genre = manga
++        .genre
++        .as_deref()
++        .map(|value| {
++            value
++                .split(',')
++                .map(|entry| entry.trim().to_string())
++                .filter(|entry| !entry.is_empty())
++                .collect::<Vec<_>>()
++        })
++        .unwrap_or_default();
++    MangaInfo {
++        source_id,
++        title: manga.title,
++        author,
++        genre,
++        status: status_name(manga.status),
++        description: manga.description,
++        path: manga.url,
++        cover_url: manga.thumbnail_url.unwrap_or_default(),
++    }
++}
++
++fn map_chapter(source_id: i64, chapter: BridgeChapter) -> ChapterInfo {
++    ChapterInfo {
++        source_id,
++        title: chapter.name,
++        path: chapter.url,
++        number: chapter.chapter_number.unwrap_or(0.0),
++        scanlator: chapter.scanlator,
++        uploaded: chapter.date_upload,
++    }
++}
++
++/// An in-process extension that proxies one Keiyoushi source to the app's JVM.
++pub struct BridgeExtension {
++    port: u16,
++    /// The source id used by the Tachiyomi host (and in bridge requests).
++    remote_id: i64,
++    info: SourceInfo,
++    pages: Mutex<HashMap<String, Vec<(String, Option<String>)>>>,
++}
++
++impl BridgeExtension {
++    pub fn new(port: u16, remote_id: i64, info: SourceInfo) -> Self {
++        Self {
++            port,
++            remote_id,
++            info,
++            pages: Mutex::new(HashMap::new()),
++        }
++    }
++
++    fn request(&self, operation: &str, extra: serde_json::Value) -> Result<Envelope> {
++        let mut request = serde_json::json!({
++            "sourceId": self.remote_id.to_string(),
++        });
++        if let (Some(map), Some(extra)) = (request.as_object_mut(), extra.as_object()) {
++            for (key, value) in extra {
++                map.insert(key.clone(), value.clone());
++            }
++        }
++        post(self.port, operation, &request, Duration::from_secs(60))
++    }
++
++    fn page_url(&self, image_url: Option<String>, page_url: String) -> String {
++        let encoded = URL_SAFE_NO_PAD.encode(
++            serde_json::json!({"p": page_url, "i": image_url}).to_string().as_bytes(),
++        );
++        format!("{SYNTHETIC_PREFIX}{encoded}.{}", image_extension(&image_url, &page_url))
++    }
++
++    fn decode_page_url(&self, url: &str) -> (String, Option<String>) {
++        if let Some(encoded) = url.strip_prefix(SYNTHETIC_PREFIX) {
++            let encoded = encoded.rsplit_once('.').map(|(head, _)| head).unwrap_or(encoded);
++            if let Ok(bytes) = URL_SAFE_NO_PAD.decode(encoded) {
++                if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
++                    let page_url = value.get("p").and_then(|v| v.as_str()).unwrap_or("").to_string();
++                    let image_url = value.get("i").and_then(|v| v.as_str()).map(|v| v.to_string());
++                    return (page_url, image_url);
++                }
++            }
++        }
++        (String::new(), Some(url.to_string()))
++    }
++}
++
++impl Extension for BridgeExtension {
++    fn get_source_info(&self) -> SourceInfo {
++        self.info.clone()
++    }
++
++    fn get_popular_manga(&self, page: i64) -> Result<Vec<MangaInfo>> {
++        let envelope = self.request("/popular", serde_json::json!({"page": page}))?;
++        let result: BridgeMangaPage = result_json(&envelope, "popular")?;
++        Ok(result
++            .mangas
++            .into_iter()
++            .map(|manga| map_manga(self.info.id, manga))
++            .collect())
++    }
++
++    fn get_latest_manga(&self, page: i64) -> Result<Vec<MangaInfo>> {
++        let envelope = self.request("/latest", serde_json::json!({"page": page}))?;
++        let result: BridgeMangaPage = result_json(&envelope, "latest")?;
++        Ok(result
++            .mangas
++            .into_iter()
++            .map(|manga| map_manga(self.info.id, manga))
++            .collect())
++    }
++
++    fn search_manga(
++        &self,
++        page: i64,
++        query: Option<String>,
++        _filters: Option<Vec<Input>>,
++    ) -> Result<Vec<MangaInfo>> {
++        let envelope = self.request(
++            "/search",
++            serde_json::json!({"page": page, "query": query.unwrap_or_default()}),
++        )?;
++        let result: BridgeMangaPage = result_json(&envelope, "search")?;
++        Ok(result
++            .mangas
++            .into_iter()
++            .map(|manga| map_manga(self.info.id, manga))
++            .collect())
++    }
++
++    fn get_manga_detail(&self, path: String) -> Result<MangaInfo> {
++        let envelope = self.request(
++            "/manga",
++            serde_json::json!({"url": path, "title": "", "memo": null}),
++        )?;
++        let update: BridgeMangaUpdate = result_json(&envelope, "manga")?;
++        Ok(map_manga(self.info.id, update.manga))
++    }
++
++    fn get_chapters(&self, path: String) -> Result<Vec<ChapterInfo>> {
++        let envelope = self.request(
++            "/chapters",
++            serde_json::json!({"url": path, "title": "", "memo": null}),
++        )?;
++        let update: BridgeMangaUpdate = result_json(&envelope, "chapters")?;
++        Ok(update
++            .chapters
++            .into_iter()
++            .map(|chapter| map_chapter(self.info.id, chapter))
++            .collect())
++    }
++
++    fn get_pages(&self, path: String) -> Result<Vec<String>> {
++        let envelope = self.request(
++            "/pages",
++            serde_json::json!({"url": path, "name": "", "memo": null}),
++        )?;
++        let pages: Vec<BridgePage> = result_json(&envelope, "pages")?;
++        let mut cache = Vec::new();
++        let mut urls = Vec::new();
++        for page in pages {
++            let url = self.page_url(page.image_url.clone(), page.url.clone());
++            cache.push((page.url, page.image_url));
++            urls.push(url);
++        }
++        if let Ok(mut stored) = self.pages.lock() {
++            stored.insert(path, cache);
++        }
++        Ok(urls)
++    }
++
++    fn get_image_bytes(&self, url: String) -> Result<Bytes> {
++        let (page_url, image_url) = self.decode_page_url(&url);
++        let body = serde_json::to_vec(&serde_json::json!({
++            "sourceId": self.remote_id.to_string(),
++            "pageURL": if page_url.is_empty() { serde_json::Value::Null } else { serde_json::Value::String(page_url) },
++            "imageURL": image_url,
++        }))?;
++        let (status, content_type, response) =
++            http_request(self.port, "POST", "/image", Some(&body), Duration::from_secs(180))
++                .context("requesting image from Keiyoushi bridge")?;
++        if status != 200 {
++            bail!("Keiyoushi bridge /image returned HTTP {status}");
++        }
++        if content_type.starts_with("application/json") {
++            let envelope: Envelope =
++                serde_json::from_slice(&response).context("parsing image error response")?;
++            if !envelope.success {
++                bail!(
++                    "image fetch failed: {}",
++                    envelope.error.unwrap_or_else(|| "unknown error".to_string())
++                );
++            }
++        }
++        Ok(Bytes::from(response))
++    }
++}
+diff -ruN before-src/tree/crates/tanoshi-vm/src/extension/manager.rs after-src2/crates/tanoshi-vm/src/extension/manager.rs
+--- a/crates/tanoshi-vm/src/extension/manager.rs	2026-12-21 11:17:44.452747595 +0800
++++ b/crates/tanoshi-vm/src/extension/manager.rs	2026-12-21 11:17:44.746746164 +0800
+@@ -117,6 +117,16 @@
+         || name.starts_with(INSTALL_BACKUP_PREFIX)
+ }
+ 
++/// Stable signed 64-bit id for a bridge source name/id (FNV-1a).
++fn stable_id(value: &str) -> i64 {
++    let mut hash: u64 = 0xcbf29ce484222325;
++    for byte in value.as_bytes() {
++        hash ^= *byte as u64;
++        hash = hash.wrapping_mul(0x100000001b3);
++    }
++    (hash as i64).abs().max(1)
++}
++
+ fn normalize_plugin_name(name: &str) -> String {
+     let name = Path::new(name)
+         .file_name()
+@@ -994,9 +1004,122 @@
+                 error!("failed to load {name}: {e}");
+             }
+         }
++        self.load_bridge_sources().await;
+         Ok(())
+     }
+ 
++    /// Registers the Keiyoushi sources exposed by the iOS app's embedded JVM
++    /// bridge (manifest `keiyoushi-bridge.json` in the plugins directory).
++    async fn load_bridge_sources(&self) {
++        let dir = self.dir.clone();
++        let fetched = match tokio::task::spawn_blocking(move || {
++            crate::extension::bridge::fetch_sources(&dir)
++        })
++        .await
++        {
++            Ok(Ok(value)) => value,
++            Ok(Err(error)) => {
++                warn!("Keiyoushi bridge unavailable: {error}");
++                None
++            }
++            Err(error) => {
++                warn!("Keiyoushi bridge task failed: {error}");
++                None
++            }
++        };
++        let mut sources = match self.write() {
++            Ok(sources) => sources,
++            Err(error) => {
++                warn!("failed to lock sources for the Keiyoushi bridge: {error}");
++                return;
++            }
++        };
++        let prefix = crate::extension::bridge::PLUGIN_PREFIX;
++        let previous: Vec<i64> = sources
++            .iter()
++            .filter(|(_, entry)| {
++                entry
++                    .plugin_path()
++                    .map(|path| path.to_string_lossy().starts_with(prefix))
++                    .unwrap_or(false)
++            })
++            .map(|(source_id, _)| *source_id)
++            .collect();
++        for source_id in previous {
++            sources.remove(&source_id);
++        }
++        let Some((port, descriptors)) = fetched else {
++            return;
++        };
++        let max_calls = self.options.max_concurrent_calls.max(1);
++        for descriptor in descriptors {
++            let remote_id = descriptor
++                .id
++                .parse::<i64>()
++                .unwrap_or_else(|_| stable_id(&descriptor.id));
++            let mut server_id = remote_id;
++            while sources.contains_key(&server_id) {
++                server_id = stable_id(&format!("keiyoushi:{server_id}"));
++            }
++            let version: &'static str = Box::leak(descriptor.version.clone().into_boxed_str());
++            let icon: &'static str = Box::leak(descriptor.icon.clone().into_boxed_str());
++            let info = SourceInfo {
++                id: server_id,
++                name: descriptor.name.clone(),
++                url: descriptor.url.clone(),
++                version,
++                icon,
++                languages: Lang::Single(if descriptor.lang.is_empty() {
++                    "all".to_string()
++                } else {
++                    descriptor.lang.clone()
++                }),
++                nsfw: descriptor.nsfw,
++            };
++            let extension =
++                crate::extension::bridge::BridgeExtension::new(port, remote_id, info.clone());
++            let entry = SourceEntry::from_bridge(
++                info,
++                Box::new(extension),
++                max_calls,
++                PathBuf::from(format!("{prefix}{remote_id}")),
++                String::new(),
++                String::new(),
++            );
++            sources.insert(server_id, Arc::new(entry));
++        }
++        info!(
++            "registered Keiyoushi bridge sources from port {port} ({} total)",
++            sources
++                .iter()
++                .filter(|(_, entry)| entry
++                    .plugin_path()
++                    .map(|path| path.to_string_lossy().starts_with(prefix))
++                    .unwrap_or(false))
++                .count()
++        );
++    }
++
++    /// Yes when `source_id` is served by the Keiyoushi/Tachiyomi bridge.
++    pub fn is_keiyoushi_source(&self, source_id: i64) -> bool {
++        self.read()
++            .map(|sources| {
++                sources
++                    .get(&source_id)
++                    .map(|entry| {
++                        entry
++                            .plugin_path()
++                            .map(|path| {
++                                path.to_string_lossy()
++                                    .starts_with(crate::extension::bridge::PLUGIN_PREFIX)
++                            })
++                            .unwrap_or(false)
++                    })
++                    .unwrap_or(false)
++            })
++            .unwrap_or(false)
++    }
++
+     /// Reload every plugin from disk without deleting anything: drain the
+     /// current registrations, stop their workers, then run `load_all` so added,
+     /// removed and disabled extensions are reflected without a server restart.
+diff -ruN before-src/tree/crates/tanoshi-vm/src/extension/mod.rs after-src2/crates/tanoshi-vm/src/extension/mod.rs
+--- a/crates/tanoshi-vm/src/extension/mod.rs	2026-11-14 00:06:21.000000000 +0800
++++ b/crates/tanoshi-vm/src/extension/mod.rs	2026-12-21 11:17:44.738272987 +0800
+@@ -4,6 +4,7 @@
+ pub mod manager;
+ pub use manager::*;
+ 
++pub mod bridge;
+ pub mod worker;
+ 
+ pub mod build;
+diff -ruN before-src/tree/crates/tanoshi-vm/src/extension/source.rs after-src2/crates/tanoshi-vm/src/extension/source.rs
+--- a/crates/tanoshi-vm/src/extension/source.rs	2026-11-13 22:28:35.000000000 +0800
++++ b/crates/tanoshi-vm/src/extension/source.rs	2026-12-21 11:17:44.756080081 +0800
+@@ -264,6 +264,30 @@
+         self.worker.clone()
+     }
+ 
++    pub(crate) fn from_bridge(
++        source_info: SourceInfo,
++        extension: Box<dyn Extension>,
++        max_concurrent_calls: usize,
++        plugin_path: PathBuf,
++        rustc_version: String,
++        lib_version: String,
++    ) -> Self {
++        let health = SourceHealth::with_concurrency_limit(max_concurrent_calls.max(1));
++        Self {
++            source_id: source_info.id,
++            source_info,
++            extension: Some(RwLock::new(extension)),
++            worker: None,
++            limiter: Arc::new(Semaphore::new(max_concurrent_calls.max(1))),
++            queue: RequestQueue::new(max_concurrent_calls),
++            health,
++            library: None,
++            plugin_path: Some(plugin_path),
++            rustc_version,
++            lib_version,
++        }
++    }
++
+     pub(crate) fn from_worker(
+         source_info: WorkerSourceInfo,
+         worker: Arc<WorkerClient>,
