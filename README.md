@@ -23,6 +23,26 @@ server's web UI in a `WKWebView`.
 | --- | --- |
 | ![Server sheet](docs/iphone-server-sheet.png) | ![Sources](docs/iphone-sources-github.png) |
 
+## What's new in 1.5.2
+
+* **The selected repository is remembered.** Going back to the server page and
+  reopening Sources now restores the last repository (Keiyoushi stays selected);
+  user-added repositories are persisted as before.
+* **Hide/Show only hides the source list.** The repository rows and the
+  Install-all / Hide-Show controls stay on screen, and a message row explains
+  that the sources are hidden — there is always a way to show them again.
+* **Install all for both origins.** "Install all from Tanoshi" and "Install all
+  from Keiyoushi" open a language-tag picker that now includes a **(no tag)**
+  option; untagged sources are installed when it is selected. Keiyoushi bulk
+  installs download every matching JAR and reload the JVM/server once.
+* **Uninstall all with tags.** "Uninstall all from Tanoshi" / "Uninstall all from
+  Keiyoushi" open a tag picker listing the installed sources' language tags
+  (including `(all)`) plus **(no tag)**; only the selected tags are removed.
+  Keiyoushi JARs are deleted and the JVM/server reloaded in one go.
+* Keiyoushi entries no longer say "Android APK (browse-only on iOS)" — they are
+  JVM JARs and installable; the long MangaDex language list is capped at
+  `( … ) +N`.
+
 ## What's new in 1.5.1
 
 * **zstd responses work.** TachiyomiX 1.6 extensions install OkHttp's zstd

@@ -134,7 +134,7 @@
         cell.textLabel.textColor = YKColorPrimaryText();
     }
     NSString *tag = self.tags[indexPath.row];
-    cell.textLabel.text = [tag isEqualToString:[YKExtensionCatalog untaggedTag]] ? @"(notags)" : [NSString stringWithFormat:@"(%@)", tag];
+    cell.textLabel.text = [tag isEqualToString:[YKExtensionCatalog untaggedTag]] ? @"(no tag)" : [NSString stringWithFormat:@"(%@)", tag];
     cell.accessoryType = [self.selected containsObject:tag] ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
     cell.tintColor = YKColorAccent();
     return cell;
@@ -285,7 +285,13 @@
     ]];
 
     self.repositories = [YKExtensionCatalog shared].repositories;
-    self.selectedRepository = self.initialRepository ?: self.repositories.firstObject;
+    YKRepository *initialRepository = self.initialRepository;
+    if (!initialRepository) {
+        initialRepository = [[YKExtensionCatalog shared]
+                             repositoryForURL:[[YKExtensionCatalog shared] rememberedSelectedRepositoryURL]];
+    }
+    self.selectedRepository = initialRepository ?: self.repositories.firstObject;
+    [[YKExtensionCatalog shared] rememberSelectedRepositoryURL:self.selectedRepository.catalogURL];
     self.showTanoshi = YES;
     self.tab = self.initialTab;
     self.tabControl.selectedSegmentIndex = self.tab;
@@ -443,28 +449,22 @@
 }
 
 - (void)refreshEmptyState {
-    NSInteger rows = 0;
-    if (self.tab == 0) {
-        rows = (NSInteger)[self installedEntries].count;
-    } else {
-        rows = (NSInteger)[self availableEntries].count;
+    // While a catalog is loaded the table always stays visible: the action
+    // rows (install all / hide-show / repositories) must remain reachable, and
+    // empty lists are rendered as a message row instead of hiding the screen.
+    if (self.loading) {
+        self.tableView.hidden = YES;
+        self.emptyLabel.hidden = YES;
+        return;
     }
-    BOOL empty = (rows == 0) && !self.loading;
-    self.tableView.hidden = empty;
-    self.emptyLabel.hidden = !empty;
-    if (!empty) { return; }
-
     if (self.loadError) {
+        self.tableView.hidden = YES;
+        self.emptyLabel.hidden = NO;
         self.emptyLabel.text = [NSString stringWithFormat:@"Could not load the repository.\n\n%@", self.loadError];
-    } else if (self.tab == 0) {
-        self.emptyLabel.text = @"No sources installed yet.\n\nOpen Add Source to install one from the catalog.";
-    } else if (!self.showTanoshi) {
-        self.emptyLabel.text = [NSString stringWithFormat:@"All (%@) sources are hidden.", [self currentOrigin]];
-    } else if (self.searchText.length) {
-        self.emptyLabel.text = @"No sources match your filter.";
-    } else {
-        self.emptyLabel.text = @"No available sources.";
+        return;
     }
+    self.tableView.hidden = NO;
+    self.emptyLabel.hidden = YES;
 }
 
 - (void)refreshUpdateAllState {
@@ -493,10 +493,12 @@
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (self.tab == 0) {
-        return 1 + (NSInteger)[self installedEntries].count;
+        NSInteger count = (NSInteger)[self installedEntries].count;
+        return 1 + MAX(count, 1); // Uninstall all + entries (or a message row)
     }
     if (section == 0) { return 2; } // repository / add repository
-    return 2 + (NSInteger)[self availableEntries].count; // install all / hide-show / entries
+    NSInteger count = (NSInteger)[self availableEntries].count;
+    return 2 + MAX(count, 1); // Install all / hide-show / entries (or a message row)
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -524,6 +526,21 @@
     return cell;
 }
 
+- (UITableViewCell *)messageCellWithText:(NSString *)text inTableView:(UITableView *)tableView {
+    static NSString *identifier = @"message";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:identifier];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:identifier];
+        cell.backgroundColor = YKColorBackground();
+        cell.textLabel.numberOfLines = 0;
+        cell.textLabel.font = [UIFont systemFontOfSize:13];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    }
+    cell.textLabel.text = text;
+    cell.textLabel.textColor = YKColorSecondaryText();
+    return cell;
+}
+
 - (NSString *)badgeTextForEntry:(YKExtensionEntry *)entry {
     NSMutableArray<NSString *> *badges = [NSMutableArray array];
     if ([self isKeiyoushiEntry:entry]) {
@@ -535,27 +552,34 @@
     }
     [badges addObject:[NSString stringWithFormat:@"(%@)", entry.sourceKind.length ? entry.sourceKind : @"tanoshi"]];
     if (entry.nsfw) { [badges addObject:@"NSFW"]; }
-    for (NSString *language in entry.languages) {
-        [badges addObject:[NSString stringWithFormat:@"(%@)", language]];
+    NSArray<NSString *> *languages = entry.languages;
+    for (NSUInteger index = 0; index < languages.count && index < 6; index++) {
+        [badges addObject:[NSString stringWithFormat:@"(%@)", languages[index]]];
+    }
+    if (languages.count > 6) {
+        [badges addObject:[NSString stringWithFormat:@"+%lu", (unsigned long)(languages.count - 6)]];
     }
     return [badges componentsJoinedByString:@" · "];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (self.tab == 0 && indexPath.row == 0) {
-        if ([self isKeiyoushiRepository]) {
-            UITableViewCell *cell = [self actionCellWithTitle:@"Keiyoushi JARs — remove each source from its row"
-                                                 inTableView:tableView];
-            cell.textLabel.textColor = YKColorSecondaryText();
-            cell.textLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    YKExtensionEntry *entry = nil;
+    if (self.tab == 0) {
+        if (indexPath.row == 0) {
+            BOOL keiyoushi = [self isKeiyoushiRepository];
+            UITableViewCell *cell = [self actionCellWithTitle:
+                [NSString stringWithFormat:@"Uninstall all from %@", keiyoushi ? @"Keiyoushi" : @"Tanoshi"]
+                                                inTableView:tableView];
+            cell.textLabel.textColor = YKColorDanger();
             return cell;
         }
-        UITableViewCell *cell = [self actionCellWithTitle:@"Uninstall all from Tanoshi" inTableView:tableView];
-        cell.textLabel.textColor = YKColorDanger();
-        return cell;
-    }
-    if (self.tab == 1 && indexPath.section == 0) {
+        NSArray<YKExtensionEntry *> *installed = [self installedEntries];
+        if (installed.count == 0) {
+            return [self messageCellWithText:@"No sources installed yet.\nOpen Add Source to install one from the catalog."
+                                  inTableView:tableView];
+        }
+        entry = installed[indexPath.row - 1];
+    } else if (indexPath.section == 0) {
         if (indexPath.row == 0) {
             NSString *label = self.selectedRepository.isDefault ? @"tanoshi-extension (default)" : self.selectedRepository.label;
             UITableViewCell *cell = [self actionCellWithTitle:
@@ -564,30 +588,36 @@
             return cell;
         }
         return [self actionCellWithTitle:@"Add repository…" inTableView:tableView];
-    }
-    if (self.tab == 1 && indexPath.section == 1 && indexPath.row < 2) {
+    } else {
         if (indexPath.row == 0) {
-            if ([self isKeiyoushiRepository]) {
-                UITableViewCell *cell = [self actionCellWithTitle:@"Keiyoushi: Android APK extensions — browse-only on iOS"
-                                                     inTableView:tableView];
-                cell.textLabel.textColor = YKColorSecondaryText();
-                cell.textLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
-                cell.selectionStyle = UITableViewCellSelectionStyleNone;
-                return cell;
-            }
-            return [self actionCellWithTitle:@"Install all from Tanoshi" inTableView:tableView];
+            return [self actionCellWithTitle:
+                [NSString stringWithFormat:@"Install all from %@",
+                 [self isKeiyoushiRepository] ? @"Keiyoushi" : @"Tanoshi"] inTableView:tableView];
         }
-        NSString *origin = [self currentOrigin];
-        return [self actionCellWithTitle:
-                self.showTanoshi ? [NSString stringWithFormat:@"Hide (%@)", origin]
-                                 : [NSString stringWithFormat:@"Show (%@)", origin]
-                             inTableView:tableView];
+        if (indexPath.row == 1) {
+            NSString *origin = [self currentOrigin];
+            return [self actionCellWithTitle:
+                    self.showTanoshi ? [NSString stringWithFormat:@"Hide (%@)", origin]
+                                     : [NSString stringWithFormat:@"Show (%@)", origin]
+                                 inTableView:tableView];
+        }
+        NSArray<YKExtensionEntry *> *available = [self availableEntries];
+        if (available.count == 0) {
+            NSString *origin = [self currentOrigin];
+            NSString *message;
+            if (!self.showTanoshi) {
+                message = [NSString stringWithFormat:@"(%@) sources are hidden. Tap Show (%@) above to show them.", origin, origin];
+            } else if (self.searchText.length) {
+                message = @"No sources match your filter.";
+            } else if ([self isKeiyoushiRepository]) {
+                message = @"No Keiyoushi extensions available.";
+            } else {
+                message = @"No available sources.";
+            }
+            return [self messageCellWithText:message inTableView:tableView];
+        }
+        entry = available[indexPath.row - 2];
     }
-
-    NSInteger entryRow = indexPath.row - (self.tab == 0 ? 1 : 2);
-    YKExtensionEntry *entry = (self.tab == 0)
-        ? [self installedEntries][entryRow]
-        : [self availableEntries][entryRow];
 
     static NSString *identifier = @"source";
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:identifier];
@@ -601,14 +631,14 @@
         cell.accessoryView = [[UILabel alloc] init];
     }
     cell.textLabel.text = entry.displayName;
-    cell.textLabel.alpha = entry.hasIOSBuild ? 1.0 : 0.45;
+    cell.textLabel.alpha = (entry.hasIOSBuild || [self isKeiyoushiEntry:entry]) ? 1.0 : 0.45;
     NSString *badges = [self badgeTextForEntry:entry];
     if (self.tab == 0 && badges.length) {
         cell.detailTextLabel.text = badges;
     } else {
         cell.detailTextLabel.text = entry.summary.length ? entry.summary : entry.name;
     }
-    cell.detailTextLabel.alpha = entry.hasIOSBuild ? 1.0 : 0.45;
+    cell.detailTextLabel.alpha = (entry.hasIOSBuild || [self isKeiyoushiEntry:entry]) ? 1.0 : 0.45;
 
     UILabel *status = (UILabel *)cell.accessoryView;
     status.text = [self statusTextForEntry:entry];
@@ -631,31 +661,30 @@
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (self.busyExtensionName || self.bulkBusy) { return; }
 
-    if (self.tab == 0 && indexPath.row == 0) {
-        if (![self isKeiyoushiRepository]) { [self promptUninstallAll]; }
+    if (self.tab == 0) {
+        if (indexPath.row == 0) { [self promptUninstallAll]; return; }
+        NSArray<YKExtensionEntry *> *installed = [self installedEntries];
+        NSInteger entryRow = indexPath.row - 1;
+        if (installed.count == 0 || entryRow < 0 || entryRow >= (NSInteger)installed.count) { return; }
+        [self showEntrySheet:installed[entryRow] indexPath:indexPath];
         return;
     }
-    if (self.tab == 1 && indexPath.section == 0) {
+    if (indexPath.section == 0) {
         if (indexPath.row == 0) { [self showRepositoryPicker]; }
         else { [self promptAddRepository]; }
         return;
     }
-    if (self.tab == 1 && indexPath.section == 1 && indexPath.row < 2) {
-        if (indexPath.row == 0) {
-            if (![self isKeiyoushiRepository]) { [self promptInstallAll]; }
-        } else {
-            self.showTanoshi = !self.showTanoshi;
-            [self refreshEmptyState];
-            [self.tableView reloadData];
-        }
+    if (indexPath.row == 0) { [self promptInstallAll]; return; }
+    if (indexPath.row == 1) {
+        self.showTanoshi = !self.showTanoshi;
+        [self refreshEmptyState];
+        [self.tableView reloadData];
         return;
     }
-
-    NSInteger entryRow = indexPath.row - (self.tab == 0 ? 1 : 2);
-    YKExtensionEntry *entry = (self.tab == 0)
-        ? [self installedEntries][entryRow]
-        : [self availableEntries][entryRow];
-    [self showEntrySheet:entry indexPath:indexPath];
+    NSArray<YKExtensionEntry *> *available = [self availableEntries];
+    NSInteger entryRow = indexPath.row - 2;
+    if (available.count == 0 || entryRow < 0 || entryRow >= (NSInteger)available.count) { return; }
+    [self showEntrySheet:available[entryRow] indexPath:indexPath];
 }
 
 - (void)showEntrySheet:(YKExtensionEntry *)entry indexPath:(NSIndexPath *)indexPath {
@@ -759,21 +788,43 @@
 
 #pragma mark - Tag pickers
 
-- (void)promptInstallAll {
-    NSArray<YKExtensionEntry *> *available = [self allAvailableEntries];
+- (NSArray<YKExtensionEntry *> *)allKeiyoushiEntries {
+    NSMutableArray<YKExtensionEntry *> *result = [NSMutableArray array];
+    for (YKExtensionEntry *entry in self.entries) {
+        if (![self isKeiyoushiEntry:entry]) { continue; }
+        if ([self keiyoushiEntryInstalled:entry]) { continue; }
+        if (!entry.jarURL.length || !entry.packageName.length) { continue; }
+        [result addObject:entry];
+    }
+    [result sortUsingComparator:^NSComparisonResult(YKExtensionEntry *a, YKExtensionEntry *b) {
+        return [a.displayName caseInsensitiveCompare:b.displayName];
+    }];
+    return result;
+}
+
+/// Sorted language tags of `entries` with the `(no tag)` option appended last.
+- (NSArray<NSString *> *)tagOptionsForEntries:(NSArray<YKExtensionEntry *> *)entries {
     NSMutableOrderedSet<NSString *> *tagSet = [NSMutableOrderedSet orderedSet];
-    for (YKExtensionEntry *entry in available) {
+    for (YKExtensionEntry *entry in entries) {
         for (NSString *language in entry.languages) { [tagSet addObject:language]; }
     }
-    NSArray<NSString *> *tags = [[tagSet array] sortedArrayUsingSelector:@selector(compare:)];
-    if (tags.count == 0) {
-        [self alert:@"Install all" body:@"All available sources are untagged, so they will all be installed."];
-        [self installAllWithTags:[NSSet set]];
+    NSArray<NSString *> *languages = [[tagSet array] sortedArrayUsingSelector:@selector(compare:)];
+    NSMutableArray<NSString *> *tags = [languages mutableCopy];
+    [tags addObject:[YKExtensionCatalog untaggedTag]];
+    return tags;
+}
+
+- (void)promptInstallAll {
+    BOOL keiyoushi = [self isKeiyoushiRepository];
+    NSArray<YKExtensionEntry *> *available = keiyoushi ? [self allKeiyoushiEntries] : [self allAvailableEntries];
+    if (available.count == 0) {
+        [self alert:@"Install all" body:@"There are no sources available to install."];
         return;
     }
+    NSArray<NSString *> *tags = [self tagOptionsForEntries:available];
     YKTagPickerViewController *picker = [[YKTagPickerViewController alloc]
-        initWithTitle:@"Install all from Tanoshi?"
-                 body:@"Pick the languages to install. Untagged sources are always included."
+        initWithTitle:[NSString stringWithFormat:@"Install all from %@?", keiyoushi ? @"Keiyoushi" : @"Tanoshi"]
+                 body:@"Pick the language tags to install. (no tag) matches sources without a language tag."
                  tags:tags
              selected:[NSSet setWithArray:tags]
     requiresSelection:NO
@@ -785,10 +836,16 @@
 }
 
 - (void)installAllWithTags:(NSSet<NSString *> *)tags {
+    BOOL keiyoushi = [self isKeiyoushiRepository];
+    NSArray<YKExtensionEntry *> *available = keiyoushi ? [self allKeiyoushiEntries] : [self allAvailableEntries];
+    NSString *untagged = [YKExtensionCatalog untaggedTag];
     NSMutableArray<YKExtensionEntry *> *targets = [NSMutableArray array];
-    for (YKExtensionEntry *entry in [self allAvailableEntries]) {
+    for (YKExtensionEntry *entry in available) {
         NSArray<NSString *> *languages = entry.languages;
-        if (languages.count == 0) { [targets addObject:entry]; continue; } // untagged always included
+        if (languages.count == 0) {
+            if ([tags containsObject:untagged]) { [targets addObject:entry]; }
+            continue;
+        }
         for (NSString *language in languages) {
             if ([tags containsObject:language]) { [targets addObject:entry]; break; }
         }
@@ -802,31 +859,49 @@
     [self refreshCollapsedHeights];
     self.bulkProgressView.progress = 0;
     self.bulkLabel.text = [NSString stringWithFormat:@"Installing 1 / %lu · %@",
-                           (unsigned long)targets.count, targets.firstObject.displayName];
+                           (unsigned long)targets.count, targets.firstObject.displayName ?: targets.firstObject.name ?: @""];
     [self refreshUpdateAllState];
-
     __weak typeof(self) weakSelf = self;
-    [[YKExtensionCatalog shared] installEntries:targets
-                                       progress:^(NSUInteger index, NSUInteger total, NSString *name) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            weakSelf.bulkProgressView.progress = total > 0
-                ? (double)MAX((NSInteger)index - 1, 0) / (double)total : 0;
-            weakSelf.bulkLabel.text = [NSString stringWithFormat:@"Installing %lu / %lu · %@",
-                                       (unsigned long)index, (unsigned long)total, name ?: @""];
-        });
-    } completion:^(NSUInteger installed, NSUInteger failed) {
+
+    void (^finish)(NSUInteger, NSUInteger) = ^(NSUInteger installed, NSUInteger failed) {
         dispatch_async(dispatch_get_main_queue(), ^{
             weakSelf.bulkBusy = NO;
             [weakSelf refreshCollapsedHeights];
             NSString *body = failed
-                ? [NSString stringWithFormat:@"Installed %lu source(s); %lu failed.",
-                   (unsigned long)installed, (unsigned long)failed]
-                : [NSString stringWithFormat:@"Installed %lu source(s). The server is reloading them.",
-                   (unsigned long)installed];
+                ? [NSString stringWithFormat:@"Installed %lu source(s); %lu failed.", (unsigned long)installed, (unsigned long)failed]
+                : [NSString stringWithFormat:@"Installed %lu source(s). The server is reloading them.", (unsigned long)installed];
             [weakSelf alert:failed ? @"Install finished" : @"Installed" body:body];
             [weakSelf reload];
         });
-    }];
+    };
+
+    if (keiyoushi) {
+        NSMutableArray<NSDictionary<NSString *, NSString *> *> *items = [NSMutableArray array];
+        for (YKExtensionEntry *entry in targets) {
+            [items addObject:@{@"jarURL": entry.jarURL, @"packageName": entry.packageName,
+                               @"version": entry.versionName ?: @"", @"name": entry.displayName ?: entry.name ?: @""}];
+        }
+        [[YKKeiyoushiBridge shared] installJarsFromURLs:items progress:^(NSUInteger index, NSUInteger total, NSString *name) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                weakSelf.bulkProgressView.progress = total > 0 ? (double)(index - 1) / (double)total : 0;
+                weakSelf.bulkLabel.text = [NSString stringWithFormat:@"Installing %lu / %lu · %@",
+                                           (unsigned long)index, (unsigned long)total, name ?: @""];
+            });
+        } completion:^(NSUInteger installed, NSUInteger failed) {
+            finish(installed, failed);
+        }];
+    } else {
+        [[YKExtensionCatalog shared] installEntries:targets
+                                           progress:^(NSUInteger index, NSUInteger total, NSString *name) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                weakSelf.bulkProgressView.progress = total > 0 ? (double)MAX((NSInteger)index - 1, 0) / (double)total : 0;
+                weakSelf.bulkLabel.text = [NSString stringWithFormat:@"Installing %lu / %lu · %@",
+                                           (unsigned long)index, (unsigned long)total, name ?: @""];
+            });
+        } completion:^(NSUInteger installed, NSUInteger failed) {
+            finish(installed, failed);
+        }];
+    }
 }
 
 - (void)promptUninstallAll {
@@ -835,15 +910,10 @@
         [self alert:@"Uninstall all" body:@"No sources are installed."];
         return;
     }
-    NSMutableOrderedSet<NSString *> *tagSet = [NSMutableOrderedSet orderedSet];
-    for (YKExtensionEntry *entry in installed) {
-        for (NSString *language in entry.languages) { [tagSet addObject:language]; }
-    }
-    [tagSet addObject:[YKExtensionCatalog untaggedTag]];
-    NSArray<NSString *> *tags = [tagSet array];
+    NSArray<NSString *> *tags = [self tagOptionsForEntries:installed];
     YKTagPickerViewController *picker = [[YKTagPickerViewController alloc]
-        initWithTitle:@"Uninstall all from Tanoshi?"
-                 body:@"Pick the languages to uninstall. (notags) matches sources without a language tag."
+        initWithTitle:[NSString stringWithFormat:@"Uninstall all from %@?", [self isKeiyoushiRepository] ? @"Keiyoushi" : @"Tanoshi"]
+                 body:@"Pick the language tags to uninstall. (no tag) matches sources without a language tag."
                  tags:tags
              selected:[NSSet set]
     requiresSelection:YES
@@ -856,11 +926,13 @@
 
 - (void)uninstallAllWithTags:(NSSet<NSString *> *)tags {
     if (tags.count == 0) { return; }
+    BOOL keiyoushi = [self isKeiyoushiRepository];
+    NSString *untagged = [YKExtensionCatalog untaggedTag];
     NSMutableArray<YKExtensionEntry *> *targets = [NSMutableArray array];
     for (YKExtensionEntry *entry in [self installedEntries]) {
         NSArray<NSString *> *languages = entry.languages;
         if (languages.count == 0) {
-            if ([tags containsObject:[YKExtensionCatalog untaggedTag]]) { [targets addObject:entry]; }
+            if ([tags containsObject:untagged]) { [targets addObject:entry]; }
             continue;
         }
         for (NSString *language in languages) {
@@ -872,14 +944,28 @@
         return;
     }
     __weak typeof(self) weakSelf = self;
-    [[YKExtensionCatalog shared] uninstallEntries:targets completion:^(NSUInteger removed, NSUInteger disabled) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            NSString *body = [NSString stringWithFormat:@"Removed %lu source(s), disabled %lu built-in source(s).",
-                              (unsigned long)removed, (unsigned long)disabled];
-            [weakSelf alert:@"Uninstalled" body:body];
-            [weakSelf reload];
-        });
-    }];
+    if (keiyoushi) {
+        NSMutableArray<NSString *> *packages = [NSMutableArray array];
+        for (YKExtensionEntry *entry in targets) {
+            if (entry.packageName.length) { [packages addObject:entry.packageName]; }
+        }
+        [[YKKeiyoushiBridge shared] removePackages:packages completion:^(NSUInteger removed) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [weakSelf alert:@"Uninstalled"
+                          body:[NSString stringWithFormat:@"Removed %lu Keiyoushi extension(s).", (unsigned long)removed]];
+                [weakSelf reload];
+            });
+        }];
+    } else {
+        [[YKExtensionCatalog shared] uninstallEntries:targets completion:^(NSUInteger removed, NSUInteger disabled) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                NSString *body = [NSString stringWithFormat:@"Removed %lu source(s), disabled %lu built-in source(s).",
+                                  (unsigned long)removed, (unsigned long)disabled];
+                [weakSelf alert:@"Uninstalled" body:body];
+                [weakSelf reload];
+            });
+        }];
+    }
 }
 
 #pragma mark - Keiyoushi JARs
@@ -998,6 +1084,7 @@
         if (repo == self.selectedRepository) { title = [title stringByAppendingString:@"  ✓"]; }
         [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
             self.selectedRepository = repo;
+            [[YKExtensionCatalog shared] rememberSelectedRepositoryURL:repo.catalogURL];
             [self reload];
         }]];
     }
@@ -1006,6 +1093,7 @@
             [[YKExtensionCatalog shared] removeRepository:self.selectedRepository];
             self.repositories = [YKExtensionCatalog shared].repositories;
             self.selectedRepository = self.repositories.firstObject;
+            [[YKExtensionCatalog shared] rememberSelectedRepositoryURL:self.selectedRepository.catalogURL];
             [self reload];
         }]];
     }
@@ -1048,6 +1136,7 @@
                         if (repository) {
                             weakSelf.repositories = [YKExtensionCatalog shared].repositories;
                             weakSelf.selectedRepository = repository;
+                            [[YKExtensionCatalog shared] rememberSelectedRepositoryURL:repository.catalogURL];
                             [weakSelf reload];
                         } else {
                             [weakSelf alert:@"Repository" body:error ?: @"Could not add the repository"];

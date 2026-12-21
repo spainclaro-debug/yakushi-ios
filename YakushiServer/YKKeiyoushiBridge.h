@@ -34,6 +34,17 @@ NS_ASSUME_NONNULL_BEGIN
                   version:(nullable NSString *)version
                completion:(void (^)(NSString *_Nullable error))completion;
 
+/// Downloads and installs several JARs, then reloads the JVM registry and the
+/// server once. `items` entries use `jarURL`, `packageName`, `version`, `name`.
+- (void)installJarsFromURLs:(NSArray<NSDictionary<NSString *, NSString *> *> *)items
+                   progress:(void (^_Nullable)(NSUInteger index, NSUInteger total, NSString *name))progress
+                 completion:(void (^)(NSUInteger installed, NSUInteger failed))completion;
+
+/// Removes the installed JARs for `packageNames`, then reloads the JVM
+/// registry and the server once.
+- (void)removePackages:(NSArray<NSString *> *)packageNames
+            completion:(void (^)(NSUInteger removed))completion;
+
 /// Version records for installed Keiyoushi JARs (package name -> version).
 - (NSDictionary<NSString *, NSString *> *)installedVersions;
 - (void)recordInstalledVersion:(nullable NSString *)version forPackage:(NSString *)packageName;

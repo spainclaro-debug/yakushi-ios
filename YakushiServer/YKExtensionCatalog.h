@@ -148,6 +148,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// Removes a user-installed extension file.
 - (void)removeEntryNamed:(NSString *)name completion:(void (^)(NSString *_Nullable error))completion;
 
+/// The repository whose catalog URL is `catalogURL` (nil when unknown).
+- (nullable YKRepository *)repositoryForURL:(NSString *)catalogURL;
+/// Remembers the repository the user last selected in the Sources screen.
+- (void)rememberSelectedRepositoryURL:(nullable NSString *)catalogURL;
+- (nullable NSString *)rememberedSelectedRepositoryURL;
+
 @end
 
 NS_ASSUME_NONNULL_END

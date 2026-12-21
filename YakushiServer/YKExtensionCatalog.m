@@ -11,6 +11,7 @@
 extern char **environ;
 
 static NSString *const YKRepositoriesDefaultsKey = @"YakushiExtensionRepositories";
+static NSString *const YKSelectedRepositoryKey = @"YakushiSelectedRepository";
 static NSString *const YKDefaultRepositoryLink = @"https://github.com/spainclaro-debug/tanoshi-extension";
 static NSString *const YKKeiyoushiRepositoryLink = @"https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb";
 static const NSTimeInterval YKRequestTimeout = 20.0;
@@ -134,11 +135,10 @@ static NSString *YKUTF8String(NSData *data) {
         defaults.builtin = YES;
         [_mutableRepositories addObject:defaults];
 
-        // Keiyoushi/Tachiyomi extension index: Android APKs, listed for
-        // browsing on iOS (the extensions cannot run on the iPhone).
+        // Keiyoushi/Tachiyomi extension index (JVM JAR builds run on iOS).
         YKRepository *keiyoushi = [YKRepository new];
         keiyoushi.catalogURL = YKKeiyoushiRepositoryLink;
-        keiyoushi.label = @"keiyoushi/extensions (Android only)";
+        keiyoushi.label = @"keiyoushi/extensions";
         keiyoushi.builtin = YES;
         keiyoushi.keiyoushi = YES;
         [_mutableRepositories addObject:keiyoushi];
@@ -151,6 +151,7 @@ static NSString *YKUTF8String(NSData *data) {
             YKRepository *repo = [YKRepository new];
             repo.catalogURL = catalogURL;
             repo.label = [self labelForRepositoryURL:catalogURL];
+            repo.keiyoushi = [self URLIsKeiyoushi:catalogURL];
             [_mutableRepositories addObject:repo];
         }
     }
@@ -288,6 +289,7 @@ static NSString *YKUTF8String(NSData *data) {
         YKRepository *repo = [YKRepository new];
         repo.catalogURL = catalogURL;
         repo.label = [self labelForRepositoryURL:catalogURL];
+        repo.keiyoushi = [self URLIsKeiyoushi:catalogURL];
         [self.mutableRepositories addObject:repo];
         [self persistRepositories];
         completion(repo, nil);
@@ -315,6 +317,28 @@ static NSString *YKUTF8String(NSData *data) {
         if (entries) { completion(candidate, nil); }
         else { [self probeCandidates:candidates index:index + 1 completion:completion]; }
     }];
+}
+
+- (YKRepository *)repositoryForURL:(NSString *)catalogURL {
+    if (!catalogURL.length) { return nil; }
+    for (YKRepository *repo in self.mutableRepositories) {
+        if ([repo.catalogURL isEqualToString:catalogURL]) { return repo; }
+    }
+    return nil;
+}
+
+- (void)rememberSelectedRepositoryURL:(NSString *)catalogURL {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if (catalogURL.length) {
+        [defaults setObject:catalogURL forKey:YKSelectedRepositoryKey];
+    } else {
+        [defaults removeObjectForKey:YKSelectedRepositoryKey];
+    }
+}
+
+- (NSString *)rememberedSelectedRepositoryURL {
+    NSString *value = [[NSUserDefaults standardUserDefaults] stringForKey:YKSelectedRepositoryKey];
+    return value.length ? value : nil;
 }
 
 - (void)removeRepository:(YKRepository *)repository {
@@ -606,7 +630,7 @@ static NSString *YKUTF8String(NSData *data) {
                      languageTags.count ? [@" · " stringByAppendingString:[languageTags componentsJoinedByString:@" "]] : @"",
                      extensionLib.length ? [NSString stringWithFormat:@" · ext-lib %@", extensionLib] : @"",
                      nsfw ? @" · NSFW" : @"",
-                     @" · Android APK (browse-only on iOS)"];
+                     @" · JVM JAR"];
     return entry;
 }
 

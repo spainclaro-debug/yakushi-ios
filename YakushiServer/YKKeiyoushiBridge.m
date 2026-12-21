@@ -226,6 +226,79 @@ static NSString *const YKBridgeManifestName = @"keiyoushi-bridge.json";
     [task resume];
 }
 
+#pragma mark - Bulk operations
+
+- (void)installJarsFromURLs:(NSArray<NSDictionary<NSString *, NSString *> *> *)items
+                   progress:(void (^)(NSUInteger, NSUInteger, NSString *))progress
+                 completion:(void (^)(NSUInteger, NSUInteger))completion {
+    if (!items.count) { completion(0, 0); return; }
+    [NSFileManager.defaultManager createDirectoryAtPath:self.jarsDirectory
+                           withIntermediateDirectories:YES attributes:nil error:nil];
+    dispatch_async(self.queue, ^{
+        NSUInteger installed = 0, failed = 0;
+        for (NSUInteger index = 0; index < items.count; index++) {
+            NSDictionary<NSString *, NSString *> *item = items[index];
+            NSString *name = item[@"name"] ?: item[@"packageName"] ?: @"";
+            if (progress) { progress(index + 1, items.count, name); }
+            NSString *jarURL = item[@"jarURL"];
+            NSString *packageName = item[@"packageName"];
+            if (!jarURL.length || !packageName.length) { failed++; continue; }
+            NSData *data = [self downloadData:jarURL];
+            if (!data.length) { failed++; continue; }
+            NSString *destination = [self.jarsDirectory
+                                    stringByAppendingPathComponent:[packageName stringByAppendingString:@".jar"]];
+            if (![data writeToFile:destination atomically:YES]) { failed++; continue; }
+            [self recordInstalledVersion:item[@"version"] forPackage:packageName];
+            installed++;
+        }
+        [self buildRegistry];
+        [self writeManifest];
+        [[YKServerManager shared] reloadExtensionsWithCompletion:nil];
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(installed, failed); });
+        }
+    });
+}
+
+- (void)removePackages:(NSArray<NSString *> *)packageNames
+            completion:(void (^)(NSUInteger))completion {
+    dispatch_async(self.queue, ^{
+        NSUInteger removed = 0;
+        for (NSString *packageName in packageNames) {
+            NSString *path = [self jarPathForPackage:packageName];
+            if (path && [NSFileManager.defaultManager removeItemAtPath:path error:nil]) { removed++; }
+            [self forgetInstalledPackage:packageName];
+        }
+        [self buildRegistry];
+        [self writeManifest];
+        [[YKServerManager shared] reloadExtensionsWithCompletion:nil];
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(removed); });
+        }
+    });
+}
+
+/// Blocking download used by the bulk installer (runs on the bridge queue).
+- (NSData *)downloadData:(NSString *)urlString {
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (!url) { return nil; }
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url
+                                                          cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                      timeoutInterval:120];
+    dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+    __block NSData *data = nil;
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:request
+        completionHandler:^(NSData *responseData, NSURLResponse *response, NSError *error) {
+        NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]]
+            ? ((NSHTTPURLResponse *)response).statusCode : 200;
+        if (!error && status >= 200 && status <= 299) { data = responseData; }
+        dispatch_semaphore_signal(semaphore);
+    }];
+    [task resume];
+    dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_SEC));
+    return data;
+}
+
 #pragma mark - Installed version records
 
 - (NSString *)versionsPath {
