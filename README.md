@@ -23,6 +23,27 @@ server's web UI in a `WKWebView`.
 | --- | --- |
 | ![Server sheet](docs/iphone-server-sheet.png) | ![Sources](docs/iphone-sources-github.png) |
 
+## What's new in 1.4.0
+
+* **Keiyoushi/Tachiyomi repository support (catalogue browsing).** The iOS app can
+  read Keiyoushi's protobuf `index.pb` (gzip'd, Mihon 0.20+ `index.proto`) and
+  the legacy Keiyoushi/Tachiyomi JSON indexes (`index.json`, `index.min.json`,
+  `extensionList`). A built-in **keiyoushi/extensions** repository
+  (`https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb`) is
+  listed next to tanoshi-extension, and any other Keiyoushi-compatible
+  repository can be added from its GitHub link or `.pb`/`.json` URL.
+  Extensions show their `(keiyoushi)` origin, language tags, version,
+  extension-lib and NSFW flag, and are listed as **Android only**.
+* **Extending the catalogue is browse-only on iOS by design**: Keiyoushi
+  extensions are Android APK/DEX bytecode (`DexClassLoader`, `PackageManager`,
+  Android framework) and there is no Android/JVM runtime on the iPhone, so
+  they cannot be installed or executed. Tanoshi `.dylib` extensions (the
+  `tanoshi-extension` repository, ported from Keiyoushi sources) remain the
+  installable sources on iOS.
+* The Add Source tab names its origin toggle after the selected repository
+  (`Hide/Show (keiyoushi)`), and installing a repository via deep link opens
+  the Add Source tab.
+
 ## What's new in 1.3.0
 
 * **Android 0.16.21 web UI.** Source origin tags **(tanoshi)** next to the language

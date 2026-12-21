@@ -29,7 +29,7 @@ mkdir -p "$OUT/plugins"
 "$CLANG" -target arm64-apple-ios15.0 -isysroot "$SDK" -fuse-ld=lld \
     -fobjc-arc -O2 -g -Wall -Wno-unused-parameter -Wno-deprecated-declarations \
     -framework UIKit -framework Foundation -framework WebKit -framework CoreGraphics \
-    -framework CoreImage -framework AVFoundation -framework QuartzCore \
+    -framework CoreImage -framework AVFoundation -framework QuartzCore -lz \
     "$HERE"/main.m "$HERE"/YKAppDelegate.m "$HERE"/YKRootViewController.m \
     "$HERE"/YKServerManager.m "$HERE"/YKServerViewController.m \
     "$HERE"/YKSettingsViewController.m "$HERE"/YKLogViewController.m "$HERE"/YKExtensionsViewController.m \

@@ -315,6 +315,20 @@
     [self.tableView reloadData];
 }
 
+/// Origin of the currently loaded repository: "keiyoushi" when it lists
+/// Keiyoushi/Tachiyomi APK extensions, otherwise "tanoshi".
+- (NSString *)currentOrigin {
+    if (self.selectedRepository.keiyoushi) { return @"keiyoushi"; }
+    for (YKExtensionEntry *entry in self.entries) {
+        if ([entry.sourceKind isEqualToString:@"keiyoushi"]) { return @"keiyoushi"; }
+    }
+    return @"tanoshi";
+}
+
+- (BOOL)isKeiyoushiRepository {
+    return [[self currentOrigin] isEqualToString:@"keiyoushi"];
+}
+
 - (NSArray<YKExtensionEntry *> *)installedEntries {
     NSMutableArray<YKExtensionEntry *> *result = [NSMutableArray array];
     NSString *query = self.searchText.lowercaseString;
@@ -336,7 +350,8 @@
     NSMutableArray<YKExtensionEntry *> *result = [NSMutableArray array];
     NSString *query = self.searchText.lowercaseString;
     for (YKExtensionEntry *entry in self.entries) {
-        if (!entry.hasIOSBuild) { continue; }
+        BOOL browseOnly = [entry.sourceKind isEqualToString:@"keiyoushi"];
+        if (!entry.hasIOSBuild && !browseOnly) { continue; }
         if (entry.installed || entry.bundled) { continue; }
         if (query.length &&
             ![entry.name.lowercaseString containsString:query] &&
@@ -407,7 +422,7 @@
     } else if (self.tab == 0) {
         self.emptyLabel.text = @"No sources installed yet.\n\nOpen Add Source to install one from the catalog.";
     } else if (!self.showTanoshi) {
-        self.emptyLabel.text = @"All (tanoshi) sources are hidden.";
+        self.emptyLabel.text = [NSString stringWithFormat:@"All (%@) sources are hidden.", [self currentOrigin]];
     } else if (self.searchText.length) {
         self.emptyLabel.text = @"No sources match your filter.";
     } else {
@@ -452,6 +467,9 @@
         return [NSString stringWithFormat:@"Installed (%lu)", (unsigned long)[self installedEntries].count];
     }
     if (section == 0) { return @"Repositories"; }
+    if ([self isKeiyoushiRepository]) {
+        return [NSString stringWithFormat:@"Keiyoushi extensions (%lu)", (unsigned long)[self availableEntries].count];
+    }
     return [NSString stringWithFormat:@"Available sources (%lu)", (unsigned long)[self availableEntries].count];
 }
 
@@ -473,6 +491,8 @@
     NSMutableArray<NSString *> *badges = [NSMutableArray array];
     if (entry.installed) { [badges addObject:@"User-installed"]; }
     else if (entry.bundled) { [badges addObject:@"Bundled"]; }
+    [badges addObject:[NSString stringWithFormat:@"(%@)", entry.sourceKind.length ? entry.sourceKind : @"tanoshi"]];
+    if (entry.nsfw) { [badges addObject:@"NSFW"]; }
     for (NSString *language in entry.languages) {
         [badges addObject:[NSString stringWithFormat:@"(%@)", language]];
     }
@@ -497,9 +517,20 @@
     }
     if (self.tab == 1 && indexPath.section == 1 && indexPath.row < 2) {
         if (indexPath.row == 0) {
+            if ([self isKeiyoushiRepository]) {
+                UITableViewCell *cell = [self actionCellWithTitle:@"Keiyoushi: Android APK extensions — browse-only on iOS"
+                                                     inTableView:tableView];
+                cell.textLabel.textColor = YKColorSecondaryText();
+                cell.textLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+                return cell;
+            }
             return [self actionCellWithTitle:@"Install all from Tanoshi" inTableView:tableView];
         }
-        return [self actionCellWithTitle:self.showTanoshi ? @"Hide (tanoshi)" : @"Show (tanoshi)"
+        NSString *origin = [self currentOrigin];
+        return [self actionCellWithTitle:
+                self.showTanoshi ? [NSString stringWithFormat:@"Hide (%@)", origin]
+                                 : [NSString stringWithFormat:@"Show (%@)", origin]
                              inTableView:tableView];
     }
 
@@ -560,8 +591,9 @@
         return;
     }
     if (self.tab == 1 && indexPath.section == 1 && indexPath.row < 2) {
-        if (indexPath.row == 0) { [self promptInstallAll]; }
-        else {
+        if (indexPath.row == 0) {
+            if (![self isKeiyoushiRepository]) { [self promptInstallAll]; }
+        } else {
             self.showTanoshi = !self.showTanoshi;
             [self refreshEmptyState];
             [self.tableView reloadData];
@@ -827,7 +859,7 @@
             [self reload];
         }]];
     }
-    if (!self.selectedRepository.isDefault) {
+    if (!self.selectedRepository.builtin) {
         [sheet addAction:[UIAlertAction actionWithTitle:@"Remove this repository" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
             [[YKExtensionCatalog shared] removeRepository:self.selectedRepository];
             self.repositories = [YKExtensionCatalog shared].repositories;

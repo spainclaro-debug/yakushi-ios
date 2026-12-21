@@ -22,6 +22,19 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) long long iosSize;
 @property (nonatomic, copy) NSString *repositoryLabel;
 
+/// Origin of the entry: `"tanoshi"` for Tanoshi dylib catalogs, `"keiyoushi"`
+/// for Keiyoushi/Tachiyomi APK catalogs (browsable on iOS, but the Android
+/// extensions cannot run on the iPhone).
+@property (nonatomic, copy) NSString *sourceKind;
+/// Package name (Keiyoushi entries), e.g. `eu.kanade.tachiyomi.extension.en.mangadex`.
+@property (nonatomic, copy, nullable) NSString *packageName;
+/// Extension version name (Keiyoushi entries).
+@property (nonatomic, copy, nullable) NSString *versionName;
+/// Yes when the Keiyoushi extension is flagged NSFW/mixed.
+@property (nonatomic, assign) BOOL nsfw;
+/// Number of sources included in a Keiyoushi extension bundle.
+@property (nonatomic, assign) NSUInteger sourceCount;
+
 /// Yes when this entry has an installable arm64 iOS build.
 @property (nonatomic, readonly) BOOL hasIOSBuild;
 /// Yes when the extension ships inside the app bundle.
@@ -46,6 +59,11 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *catalogURL;
 @property (nonatomic, copy) NSString *label;
 @property (nonatomic, assign) BOOL isDefault;
+/// Yes when this is a built-in repository (cannot be removed).
+@property (nonatomic, assign) BOOL builtin;
+/// Yes when the catalog is a Keiyoushi/Tachiyomi APK index (Android-only
+/// extensions): the iOS app can list it but cannot install its extensions.
+@property (nonatomic, assign) BOOL keiyoushi;
 @end
 
 /// Loads catalogs, installs/uninstalls extensions into the server's plugins

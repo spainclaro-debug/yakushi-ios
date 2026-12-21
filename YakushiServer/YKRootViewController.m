@@ -358,7 +358,7 @@
     [[YKExtensionCatalog shared] addRepositoryFromInput:input completion:^(YKRepository *repository, NSString *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (repository) {
-                [weakSelf presentSourcesController:repository];
+                [weakSelf presentSourcesController:repository tab:1];
             } else {
                 UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Repository"
                                                                                message:error ?: @"Could not add the repository"
