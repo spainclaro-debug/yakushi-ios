@@ -562,3 +562,35 @@ to `<container>/Documents/Yakushi`.
   (MIT) — QR rendering in the app.
 
 Licensed under the MIT license, see [LICENSE](LICENSE).
+
+## Embedded JVM (Keiyoushi extensions) — work in progress
+
+Keiyoushi publishes every extension as a JVM **JAR** (`jarUrl`, field 501 of
+`index.pb`) next to the Android APK. The iOS app can host those JARs with an
+embedded OpenJDK Mobile **Zero** VM plus the open-source Tachiyomi extension
+host:
+
+- `vendor/jvm/` — the JNI/JVM bridge (`TJRBridge.cpp`, `MobileNativeBridge.cpp`,
+  the `jni.h` headers) from [az4521/tachiyomiazios](https://github.com/az4521/tachiyomiazios)
+  (TachiyomiAZ's iOS JVM runtime), plus `YKJVMRetain.c` shims for the official
+  OpenJDK snapshot.
+- `YKJVM.h/.m` — starts the VM once per process and dispatches JSON to
+  `app.tachiaz.runtime.ExtensionHost.dispatch`.
+- `tools/fetch_jvm_runtime.py` — downloads the [openjdk-mobile/ios-tools](https://github.com/openjdk-mobile/ios-tools)
+  snapshot (`OpenJDK.xcframework` + the matching Java 27 `java.base` image) and
+  the TachiyomiAZ runtime resources (extension host, mobile shims, Suwayomi
+  AndroidCompat JARs, Java data files from the TachiyomiAZ IPA). Nothing is
+  committed; the runtime is ~85 MB.
+
+```sh
+python3 tools/fetch_jvm_runtime.py --out build/jvm-runtime
+YAKUSHI_JVM_RUNTIME=build/jvm-runtime ./YakushiServer/build.sh
+```
+
+State: the VM starts inside the app on the iPhone 7 Plus (`JVM ready (ping:
+pong)`, OpenJDK 27-internal Zero) and a real Keiyoushi JAR (MangaDex) loads in
+the extension host and lists its sources. The loopback bridge, the Rust proxy
+extension and the install/read flow in the Sources screen are still to come.
+
+The VM derives `java.home` from the executable path + `/lib`, so the app bundle
+carries a `lib -> java_bundle` symlink; the classpath must be absolute.

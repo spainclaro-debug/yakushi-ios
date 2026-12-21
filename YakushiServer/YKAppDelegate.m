@@ -3,6 +3,7 @@
 #import "YKServerManager.h"
 #import "YKTheme.h"
 #import "YKPerformance.h"
+#import "YKJVM.h"
 
 #import <AVFoundation/AVFoundation.h>
 #import <sys/resource.h>
@@ -50,6 +51,19 @@ static void YKRaiseFileDescriptorLimit(void) {
     if (!manager.isRunning) {
         [manager start];
     }
+
+    // Bring up the embedded JVM + Tachiyomi extension host in the background;
+    // the Keiyoushi bridge uses it once it is ready.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSError *jvmError = nil;
+        if ([[YKJVM shared] startWithError:&jvmError]) {
+            NSString *response = [[YKJVM shared] dispatchJSON:@"{\"operation\":\"ping\"}"
+                                                         error:&jvmError];
+            NSLog(@"Yakushi: JVM ready (ping: %@)", response ?: jvmError.localizedDescription);
+        } else {
+            NSLog(@"Yakushi: JVM unavailable: %@", jvmError.localizedDescription);
+        }
+    });
     self.backgroundTask = UIBackgroundTaskInvalid;
     return YES;
 }
