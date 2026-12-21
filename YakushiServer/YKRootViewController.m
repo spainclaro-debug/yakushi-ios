@@ -345,6 +345,10 @@
     [self presentSourcesController:nil];
 }
 
+- (void)presentSourcesTab:(NSInteger)tab {
+    [self presentSourcesController:nil tab:tab];
+}
+
 - (void)presentSourcesWithRepositoryInput:(NSString *)input {
     if (!input.length) {
         [self presentSources];
@@ -383,8 +387,13 @@
 }
 
 - (void)presentSourcesController:(YKRepository *)repository {
+    [self presentSourcesController:repository tab:0];
+}
+
+- (void)presentSourcesController:(YKRepository *)repository tab:(NSInteger)tab {
     YKExtensionsViewController *sources = [[YKExtensionsViewController alloc] init];
     sources.initialRepository = repository;
+    sources.initialTab = tab;
     UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:sources];
     navigation.modalPresentationStyle = UIModalPresentationPageSheet;
     if (@available(iOS 15.0, *)) {

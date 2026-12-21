@@ -1,0 +1,415 @@
+diff --git a/crates/tanoshi/src/domain/entities/source.rs b/crates/tanoshi/src/domain/entities/source.rs
+--- a/crates/tanoshi/src/domain/entities/source.rs	2026-11-13 22:28:35.000000000 +0800
++++ b/crates/tanoshi/src/domain/entities/source.rs	2026-12-21 09:22:42.975841600 +0800
+@@ -7,6 +7,19 @@
+     pub lib_version: String,
+     pub icon: String,
+     pub has_update: bool,
++    /// Language codes the source supports (e.g. `en`, `ja`, `all`). Mirrors the
++    /// `languages` field the web UI reads for source tags and tag pickers.
++    pub languages: Vec<String>,
++}
++
++/// Normalises the extension `Lang` value into the string list the GraphQL API
++/// and the web UI use (`All` -> `all`).
++pub fn lang_to_vec(lang: &tanoshi_lib::prelude::Lang) -> Vec<String> {
++    match lang {
++        tanoshi_lib::prelude::Lang::All => vec!["all".to_string()],
++        tanoshi_lib::prelude::Lang::Single(language) => vec![language.clone()],
++        tanoshi_lib::prelude::Lang::Multi(languages) => languages.clone(),
++    }
+ }
+ 
+ impl From<tanoshi_lib::models::SourceInfo> for Source {
+@@ -20,6 +33,7 @@
+             lib_version: String::new(),
+             icon: s.icon.to_string(),
+             has_update: false,
++            languages: lang_to_vec(&s.languages),
+         }
+     }
+ }
+diff --git a/crates/tanoshi/src/infrastructure/domain/repositories/source.rs b/crates/tanoshi/src/infrastructure/domain/repositories/source.rs
+--- a/crates/tanoshi/src/infrastructure/domain/repositories/source.rs	2026-12-21 09:22:40.385456812 +0800
++++ b/crates/tanoshi/src/infrastructure/domain/repositories/source.rs	2026-12-21 09:22:42.978430228 +0800
+@@ -21,6 +21,8 @@
+     pub rustc_version: String,
+     pub lib_version: String,
+     pub icon: String,
++    #[serde(default)]
++    pub languages: Option<tanoshi_lib::prelude::Lang>,
+ }
+ 
+ #[derive(Clone)]
+@@ -87,6 +89,11 @@
+                 lib_version: index.lib_version,
+                 icon: index.icon,
+                 has_update: false,
++                languages: index
++                    .languages
++                    .as_ref()
++                    .map(crate::domain::entities::source::lang_to_vec)
++                    .unwrap_or_default(),
+             });
+         }
+ 
+diff --git a/crates/tanoshi/src/presentation/graphql/integration.rs b/crates/tanoshi/src/presentation/graphql/integration.rs
+--- a/crates/tanoshi/src/presentation/graphql/integration.rs	1970-01-01 08:00:00.000000000 +0800
++++ b/crates/tanoshi/src/presentation/graphql/integration.rs	2026-12-21 09:22:42.985841521 +0800
+@@ -0,0 +1,175 @@
++use async_graphql::{Context, InputObject, Object, Result, SimpleObject};
++
++use super::guard::AdminGuard;
++use crate::infrastructure::config::{
++    AniListConfig, Config, GotifyConfig, MyAnimeListConfig, PushoverConfig, TelegramConfig,
++};
++
++/// The server-side integration credentials the web UI's Settings page edits.
++/// Values live in config.yml and take effect after the server restarts.
++#[derive(Debug, SimpleObject)]
++pub struct ServerIntegrationConfig {
++    base_url: String,
++    telegram_bot_token: String,
++    pushover_app_token: String,
++    gotify_base_url: String,
++    myanimelist_client_id: String,
++    myanimelist_client_secret: String,
++    anilist_client_id: String,
++    anilist_client_secret: String,
++}
++
++#[derive(Debug, InputObject)]
++pub struct ServerIntegrationConfigInput {
++    base_url: Option<String>,
++    telegram_bot_token: Option<String>,
++    pushover_app_token: Option<String>,
++    gotify_base_url: Option<String>,
++    myanimelist_client_id: Option<String>,
++    myanimelist_client_secret: Option<String>,
++    anilist_client_id: Option<String>,
++    anilist_client_secret: Option<String>,
++}
++
++impl ServerIntegrationConfig {
++    fn from_config(config: &Config) -> Self {
++        Self {
++            base_url: config.base_url.clone().unwrap_or_default(),
++            telegram_bot_token: config
++                .telegram
++                .as_ref()
++                .map(|telegram| telegram.token.clone())
++                .unwrap_or_default(),
++            pushover_app_token: config
++                .pushover
++                .as_ref()
++                .map(|pushover| pushover.application_key.clone())
++                .unwrap_or_default(),
++            gotify_base_url: config
++                .gotify
++                .as_ref()
++                .map(|gotify| gotify.base_url.clone())
++                .unwrap_or_default(),
++            myanimelist_client_id: config
++                .myanimelist
++                .as_ref()
++                .map(|mal| mal.client_id.clone())
++                .unwrap_or_default(),
++            myanimelist_client_secret: config
++                .myanimelist
++                .as_ref()
++                .map(|mal| mal.client_secret.clone())
++                .unwrap_or_default(),
++            anilist_client_id: config
++                .anilist
++                .as_ref()
++                .map(|anilist| anilist.client_id.clone())
++                .unwrap_or_default(),
++            anilist_client_secret: config
++                .anilist
++                .as_ref()
++                .map(|anilist| anilist.client_secret.clone())
++                .unwrap_or_default(),
++        }
++    }
++}
++
++fn clean(value: Option<String>) -> Option<String> {
++    let value = value?.trim().to_string();
++    if value.is_empty() { None } else { Some(value) }
++}
++
++fn apply_pair(
++    target: &mut Option<(String, String)>,
++    client_id: Option<String>,
++    client_secret: Option<String>,
++) {
++    let id = clean(client_id);
++    let secret = clean(client_secret);
++    let mut current = target.clone().unwrap_or_default();
++    if let Some(id) = id { current.0 = id; }
++    if let Some(secret) = secret { current.1 = secret; }
++    *target = if current.0.is_empty() && current.1.is_empty() {
++        None
++    } else {
++        Some(current)
++    };
++}
++
++#[derive(Default)]
++pub struct IntegrationRoot;
++
++#[Object]
++impl IntegrationRoot {
++    /// Current server integration credentials (admin only).
++    #[graphql(guard = "AdminGuard::new()")]
++    async fn server_integration_config(&self, ctx: &Context<'_>) -> Result<ServerIntegrationConfig> {
++        Ok(ServerIntegrationConfig::from_config(ctx.data::<Config>()?))
++    }
++}
++
++#[derive(Default)]
++pub struct IntegrationMutationRoot;
++
++#[Object]
++impl IntegrationMutationRoot {
++    /// Updates the integration credentials in config.yml. Omitted fields keep
++    /// their current value; an empty string clears the setting.
++    #[graphql(guard = "AdminGuard::new()")]
++    async fn update_integration_config(
++        &self,
++        ctx: &Context<'_>,
++        input: ServerIntegrationConfigInput,
++    ) -> Result<bool> {
++        let mut config = ctx.data::<Config>()?.clone();
++
++        if let Some(base_url) = input.base_url {
++            config.base_url = clean(Some(base_url));
++        }
++        if let Some(token) = input.telegram_bot_token {
++            config.telegram = clean(Some(token)).map(|token| TelegramConfig {
++                name: "telegram".to_string(),
++                token,
++            });
++        }
++        if let Some(app_token) = input.pushover_app_token {
++            config.pushover = clean(Some(app_token)).map(|application_key| PushoverConfig {
++                application_key,
++            });
++        }
++        if let Some(base_url) = input.gotify_base_url {
++            config.gotify = clean(Some(base_url)).map(|base_url| GotifyConfig { base_url });
++        }
++
++        let mut myanimelist = config
++            .myanimelist
++            .as_ref()
++            .map(|pair| (pair.client_id.clone(), pair.client_secret.clone()));
++        apply_pair(
++            &mut myanimelist,
++            input.myanimelist_client_id,
++            input.myanimelist_client_secret,
++        );
++        config.myanimelist = myanimelist.map(|(client_id, client_secret)| MyAnimeListConfig {
++            client_id,
++            client_secret,
++        });
++
++        let mut anilist = config
++            .anilist
++            .as_ref()
++            .map(|pair| (pair.client_id.clone(), pair.client_secret.clone()));
++        apply_pair(
++            &mut anilist,
++            input.anilist_client_id,
++            input.anilist_client_secret,
++        );
++        config.anilist = anilist.map(|(client_id, client_secret)| AniListConfig {
++            client_id,
++            client_secret,
++        });
++
++        config.save()?;
++        Ok(true)
++    }
++}
+diff --git a/crates/tanoshi/src/presentation/graphql/mod.rs b/crates/tanoshi/src/presentation/graphql/mod.rs
+--- a/crates/tanoshi/src/presentation/graphql/mod.rs	2026-12-21 09:22:40.380306037 +0800
++++ b/crates/tanoshi/src/presentation/graphql/mod.rs	2026-12-21 09:22:42.981808403 +0800
+@@ -5,6 +5,7 @@
+ pub mod common;
+ pub mod downloads;
+ pub mod guard;
++pub mod integration;
+ pub mod library;
+ pub mod loader;
+ pub mod manga;
+diff --git a/crates/tanoshi/src/presentation/graphql/schema.rs b/crates/tanoshi/src/presentation/graphql/schema.rs
+--- a/crates/tanoshi/src/presentation/graphql/schema.rs	2026-12-21 09:22:40.380365053 +0800
++++ b/crates/tanoshi/src/presentation/graphql/schema.rs	2026-12-21 09:22:42.983380561 +0800
+@@ -11,6 +11,7 @@
+     categories::{CategoryMutationRoot, CategoryRoot},
+     downloads::{DownloadMutationRoot, DownloadRoot, DownloadSubscriptionRoot},
+     library::{LibraryMutationRoot, LibraryRoot, LibrarySubscriptionRoot},
++    integration::{IntegrationMutationRoot, IntegrationRoot},
+     notification::NotificationRoot,
+     source::{SourceMutationRoot, SourceRoot},
+     status::StatusRoot,
+@@ -36,6 +37,7 @@
+     NotificationRoot,
+     DownloadRoot,
+     TrackingRoot,
++    IntegrationRoot,
+ );
+ 
+ #[derive(MergedObject, Default)]
+@@ -47,6 +49,7 @@
+     SourceMutationRoot,
+     DownloadMutationRoot,
+     TrackingMutationRoot,
++    IntegrationMutationRoot,
+ );
+ 
+ #[derive(MergedSubscription, Default)]
+diff --git a/crates/tanoshi/src/presentation/graphql/source.rs b/crates/tanoshi/src/presentation/graphql/source.rs
+--- a/crates/tanoshi/src/presentation/graphql/source.rs	2026-12-21 09:22:40.385514335 +0800
++++ b/crates/tanoshi/src/presentation/graphql/source.rs	2026-12-21 09:22:42.980227930 +0800
+@@ -20,6 +20,8 @@
+     pub icon: String,
+     #[serde(default)]
+     pub has_update: bool,
++    #[serde(default)]
++    pub languages: Vec<String>,
+ }
+ 
+ impl From<crate::domain::entities::source::Source> for Source {
+@@ -33,6 +35,7 @@
+             lib_version: s.lib_version,
+             icon: s.icon,
+             has_update: s.has_update,
++            languages: s.languages,
+         }
+     }
+ }
+@@ -63,6 +66,18 @@
+         self.has_update
+     }
+ 
++    /// Language codes the source supports (`en`, `ja`, `all`, ...).
++    async fn languages(&self) -> Vec<String> {
++        self.languages.clone()
++    }
++
++    /// Where the source comes from. The iOS server runs Tanoshi extensions
++    /// only (the Android Keiyoushi bridge has no iOS runtime), so every source
++    /// is a Tanoshi source; the field keeps the web UI's origin tags working.
++    async fn source_kind(&self) -> String {
++        "tanoshi".to_string()
++    }
++
+     async fn filters(&self, ctx: &Context<'_>) -> Result<InputList> {
+         let filters = ctx.data::<ExtensionManager>()?.filter_list(self.id).await?;
+ 
+@@ -165,6 +180,44 @@
+         Ok(source_ids)
+     }
+ 
++    /// Installs a source by (case-insensitive) name from the configured
++    /// extension repository and returns its id. Used by the web UI when a
++    /// restored backup references sources that are not installed yet.
++    #[graphql(guard = "AdminGuard::new()")]
++    async fn install_source_by_name(&self, ctx: &Context<'_>, name: String) -> Result<i64> {
++        let wanted = name.trim().to_lowercase();
++        if wanted.is_empty() {
++            return Err("source name is empty".into());
++        }
++
++        if let Some(existing) = ctx
++            .data::<ExtensionManager>()?
++            .list()
++            .await?
++            .into_iter()
++            .find(|source| source.name.trim().to_lowercase() == wanted)
++        {
++            return Ok(existing.id);
++        }
++
++        let repo_url = ctx.data::<Config>()?.extension_repository.clone();
++        let available = ctx
++            .data::<SourceService<SourceRepositoryImpl>>()?
++            .get_available_sources(&repo_url)
++            .await?;
++        let found = available
++            .into_iter()
++            .find(|source| source.name.trim().to_lowercase() == wanted)
++            .ok_or_else(|| format!("source \"{}\" was not found in the extension repository", name.trim()))?;
++
++        if !ctx.data::<ExtensionManager>()?.exists(found.id).await? {
++            ctx.data::<SourceService<SourceRepositoryImpl>>()?
++                .install_source(&repo_url, found.id)
++                .await?;
++        }
++        Ok(found.id)
++    }
++
+     #[graphql(guard = "AdminGuard::new()")]
+     async fn install_source(&self, ctx: &Context<'_>, source_id: i64) -> Result<i64> {
+         if ctx.data::<ExtensionManager>()?.exists(source_id).await? {
+diff --git a/crates/tanoshi-vm/src/extension/manager.rs b/crates/tanoshi-vm/src/extension/manager.rs
+--- a/crates/tanoshi-vm/src/extension/manager.rs	2026-12-21 09:22:40.390701407 +0800
++++ b/crates/tanoshi-vm/src/extension/manager.rs	2026-12-21 09:22:42.985366114 +0800
+@@ -29,6 +29,9 @@
+ const STAGED_LIBRARY_PREFIX: &str = ".tanoshi-staged-";
+ const INSTALL_TEMP_PREFIX: &str = ".tanoshi-install-";
+ const INSTALL_BACKUP_PREFIX: &str = ".tanoshi-backup-";
++/// Marker file (one lowercased plugin name per line) listing disabled sources;
++/// the Android/iOS app writes it and reloads the server.
++const DISABLED_MARKER_FILE: &str = ".tanoshi-disabled";
+ /// Smallest plausible plugin; a 404 body is 14 bytes in practice.
+ const MIN_PLUGIN_BYTES: usize = 1024;
+ const CALL_RUNNING: u8 = 0;
+@@ -94,6 +97,20 @@
+     }
+ }
+ 
++/// Names listed in `.tanoshi-disabled` are skipped by `load`/`load_all`.
++fn disabled_plugin_names(dir: &Path) -> std::collections::HashSet<String> {
++    let mut names = std::collections::HashSet::new();
++    if let Ok(contents) = std::fs::read_to_string(dir.join(DISABLED_MARKER_FILE)) {
++        for line in contents.lines() {
++            let name = line.trim().to_lowercase();
++            if !name.is_empty() {
++                names.insert(name);
++            }
++        }
++    }
++    names
++}
++
+ fn is_managed_library_name(name: &str) -> bool {
+     name.starts_with(STAGED_LIBRARY_PREFIX)
+         || name.starts_with(INSTALL_TEMP_PREFIX)
+@@ -965,11 +982,13 @@
+     }
+ 
+     pub async fn load_all(&self) -> Result<()> {
++        let disabled = disabled_plugin_names(&self.dir);
+         let mut read_dir = tokio::fs::read_dir(&self.dir).await?;
+         while let Some(entry) = read_dir.next_entry().await? {
+             let name = entry.file_name().to_string_lossy().into_owned();
+             if name.ends_with(PLUGIN_EXTENSION)
+                 && !is_managed_library_name(&name)
++                && !disabled.contains(&normalize_plugin_name(&name))
+                 && let Err(e) = self.load(&name).await
+             {
+                 error!("failed to load {name}: {e}");
+@@ -1274,6 +1293,10 @@
+ 
+     pub async fn load(&self, name: &str) -> Result<()> {
+         let plugin_name = normalize_plugin_name(name);
++        if disabled_plugin_names(&self.dir).contains(&plugin_name) {
++            info!("skipping disabled extension {plugin_name}");
++            return Ok(());
++        }
+         let lifecycle_lock = self.lifecycle_lock(&plugin_name)?;
+         let _lifecycle_guard = lifecycle_lock.lock_owned().await;
+         let plugin_path = self.dir.join(&plugin_name).with_extension(PLUGIN_EXTENSION);

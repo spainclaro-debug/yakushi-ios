@@ -18,6 +18,8 @@ static const long long YKMinimumPluginBytes = 256 * 1024;
 @property (nonatomic, strong) NSArray<NSString *> *bundledNameList;
 @property (nonatomic, strong) NSArray<NSString *> *installedNameList;
 @property (nonatomic, assign, readwrite) BOOL updateAvailable;
+@property (nonatomic, copy) NSArray<NSString *> *languageList;
+@property (nonatomic, assign, readwrite) BOOL disabled;
 @end
 
 @implementation YKExtensionEntry
@@ -34,7 +36,14 @@ static const long long YKMinimumPluginBytes = 256 * 1024;
     return [self.installedNameList containsObject:self.name];
 }
 
+- (NSArray<NSString *> *)languages {
+    return self.languageList ?: @[];
+}
+
 - (NSString *)statusText {
+    if (self.disabled) {
+        return (self.installed || self.bundled) ? @"Installed · Disabled" : @"Disabled";
+    }
     if (self.updateAvailable) {
         return (self.installed || self.bundled) ? @"Installed · Update available" : @"Update available";
     }
@@ -332,6 +341,7 @@ static const long long YKMinimumPluginBytes = 256 * 1024;
             }
         }
         NSArray<NSString *> *installed = userInstalled.allObjects;
+        NSSet<NSString *> *disabled = [self disabledNames];
         NSDictionary<NSString *, NSString *> *manifest = [self installManifest];
         NSMutableArray<YKExtensionEntry *> *entries = [NSMutableArray array];
         for (NSDictionary *item in raw) {
@@ -354,6 +364,8 @@ static const long long YKMinimumPluginBytes = 256 * 1024;
             entry.repositoryLabel = repository.label;
             entry.bundledNameList = bundled;
             entry.installedNameList = installed;
+            entry.languageList = [YKExtensionCatalog languageTagsFromSummary:entry.summary];
+            entry.disabled = [disabled containsObject:[entry.name lowercaseString]];
             // Update available: the catalog hash recorded when this copy was
             // installed differs from the catalog's current iOS build. The
             // installed dylib is ad-hoc signed on device, so its own SHA-256 no
@@ -373,6 +385,98 @@ static const long long YKMinimumPluginBytes = 256 * 1024;
         }
         completion(entries, nil);
     }];
+}
+
+#pragma mark - Tags and the disabled marker
+
++ (NSString *)untaggedTag {
+    return @"notags";
+}
+
++ (NSArray<NSString *> *)languageTagsFromSummary:(NSString *)summary {
+    if (!summary.length) { return @[]; }
+    NSRegularExpression *regex = [NSRegularExpression
+        regularExpressionWithPattern:@"\\(([A-Za-z]{2,3})\\)" options:0 error:nil];
+    NSMutableArray<NSString *> *tags = [NSMutableArray array];
+    for (NSTextCheckingResult *match in [regex matchesInString:summary options:0
+                                                        range:NSMakeRange(0, summary.length)]) {
+        NSString *tag = [[summary substringWithRange:[match rangeAtIndex:1]] lowercaseString];
+        if (tag.length && ![tags containsObject:tag]) { [tags addObject:tag]; }
+    }
+    return tags;
+}
+
+- (NSString *)markerPath {
+    return [[YKServerManager shared].pluginsDirectory
+            stringByAppendingPathComponent:@".tanoshi-disabled"];
+}
+
+- (NSString *)normalizedMarkerName:(NSString *)name {
+    NSString *value = name;
+    NSRange dot = [name rangeOfString:@"." options:NSBackwardsSearch];
+    if (dot.location != NSNotFound && dot.location > 0) {
+        value = [name substringToIndex:dot.location];
+    }
+    value = value.lowercaseString;
+    if ([value hasPrefix:@"lib"]) { value = [value substringFromIndex:3]; }
+    return [value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+
+- (NSSet<NSString *> *)disabledNames {
+    NSString *contents = [NSString stringWithContentsOfFile:self.markerPath
+                                                  encoding:NSUTF8StringEncoding error:nil];
+    NSMutableSet<NSString *> *names = [NSMutableSet set];
+    for (NSString *line in [contents componentsSeparatedByCharactersInSet:
+                            NSCharacterSet.newlineCharacterSet]) {
+        NSString *trimmed = [line stringByTrimmingCharactersInSet:
+                             NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+        if (trimmed.length) { [names addObject:trimmed]; }
+    }
+    return names;
+}
+
+- (void)setEntryEnabled:(YKExtensionEntry *)entry
+                enabled:(BOOL)enabled
+             completion:(void (^)(NSString *_Nullable))completion {
+    NSMutableSet<NSString *> *names = [[self disabledNames] mutableCopy];
+    NSString *key = [self normalizedMarkerName:entry.name];
+    if (enabled) { [names removeObject:key]; } else { [names addObject:key]; }
+    NSString *contents = [[names.allObjects sortedArrayUsingSelector:@selector(compare:)]
+                          componentsJoinedByString:@"\n"];
+    if (contents.length) { contents = [contents stringByAppendingString:@"\n"]; }
+    NSError *error = nil;
+    if (![contents writeToFile:self.markerPath atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
+        completion(error.localizedDescription ?: @"could not write the disabled marker");
+        return;
+    }
+    entry.disabled = !enabled;
+    [self reloadOrRestart];
+    completion(nil);
+}
+
+- (void)removeEntriesNamed:(NSArray<NSString *> *)names
+                completion:(void (^)(NSUInteger, NSUInteger))completion {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSMutableDictionary<NSString *, NSString *> *manifest =
+        [NSMutableDictionary dictionaryWithDictionary:[self installManifest]];
+    NSUInteger removed = 0, failed = 0;
+    for (NSString *name in names) {
+        NSString *target = [[YKServerManager shared].pluginsDirectory
+                            stringByAppendingPathComponent:
+                            [NSString stringWithFormat:@"%@.dylib", name]];
+        NSError *error = nil;
+        if ([fm removeItemAtPath:target error:&error] || error.code == NSFileNoSuchFileError) {
+            if ([fm fileExistsAtPath:target]) { failed++; } else { removed++; }
+            [manifest removeObjectForKey:name];
+        } else {
+            failed++;
+        }
+    }
+    NSData *data = [NSJSONSerialization dataWithJSONObject:manifest
+                                                   options:NSJSONWritingPrettyPrinted error:nil];
+    [data writeToFile:self.manifestPath atomically:YES];
+    if (removed > 0) { [self reloadOrRestart]; }
+    completion(removed, failed);
 }
 
 #pragma mark - Installed-copy manifest
@@ -642,6 +746,37 @@ static const long long YKMinimumPluginBytes = 256 * 1024;
     [self installEntryList:entries index:0 installed:0 failed:0 completion:completion];
 }
 
+- (void)installEntries:(NSArray<YKExtensionEntry *> *)entries
+              progress:(void (^)(NSUInteger, NSUInteger, NSString *))progress
+            completion:(void (^)(NSUInteger, NSUInteger))completion {
+    if (!entries.count) { completion(0, 0); return; }
+    [self installEntryListWithProgress:entries index:0 installed:0 failed:0
+                              progress:progress completion:completion];
+}
+
+- (void)installEntryListWithProgress:(NSArray<YKExtensionEntry *> *)entries
+                               index:(NSUInteger)index
+                           installed:(NSUInteger)installed
+                              failed:(NSUInteger)failed
+                            progress:(void (^)(NSUInteger, NSUInteger, NSString *))progress
+                          completion:(void (^)(NSUInteger, NSUInteger))completion {
+    if (index >= entries.count) {
+        if (installed > 0) { [self reloadOrRestart]; }
+        completion(installed, failed);
+        return;
+    }
+    YKExtensionEntry *entry = entries[index];
+    if (progress) { progress(index + 1, entries.count, entry.displayName ?: entry.name); }
+    [self fetchAndStoreEntry:entry progress:nil completion:^(NSString *error) {
+        if (error) { NSLog(@"Yakushi: could not install %@: %@", entry.name, error); }
+        else { NSLog(@"Yakushi: installed source %@", entry.name); }
+        [self installEntryListWithProgress:entries index:index + 1
+                                 installed:installed + (error ? 0 : 1)
+                                    failed:failed + (error ? 1 : 0)
+                                  progress:progress completion:completion];
+    }];
+}
+
 - (void)installEntryList:(NSArray<YKExtensionEntry *> *)entries
                    index:(NSUInteger)index
                installed:(NSUInteger)installed
@@ -661,6 +796,43 @@ static const long long YKMinimumPluginBytes = 256 * 1024;
                         failed:failed + (error ? 1 : 0)
                     completion:completion];
     }];
+}
+
+- (void)uninstallEntries:(NSArray<YKExtensionEntry *> *)entries
+              completion:(void (^)(NSUInteger, NSUInteger))completion {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSMutableSet<NSString *> *disabled = [[self disabledNames] mutableCopy];
+    NSMutableDictionary<NSString *, NSString *> *manifest =
+        [NSMutableDictionary dictionaryWithDictionary:[self installManifest]];
+    NSUInteger removed = 0, disabledCount = 0;
+    for (YKExtensionEntry *entry in entries) {
+        if (entry.installed) {
+            NSString *target = [[YKServerManager shared].pluginsDirectory
+                                stringByAppendingPathComponent:
+                                [NSString stringWithFormat:@"%@.dylib", entry.name]];
+            NSError *error = nil;
+            if ([fm removeItemAtPath:target error:&error] || error.code == NSFileNoSuchFileError) {
+                removed++;
+                [manifest removeObjectForKey:entry.name];
+            }
+        }
+        if (entry.bundled) {
+            NSString *key = [self normalizedMarkerName:entry.name];
+            if (![disabled containsObject:key]) {
+                [disabled addObject:key];
+                disabledCount++;
+            }
+        }
+    }
+    NSString *contents = [[disabled.allObjects sortedArrayUsingSelector:@selector(compare:)]
+                          componentsJoinedByString:@"\n"];
+    if (contents.length) { contents = [contents stringByAppendingString:@"\n"]; }
+    [contents writeToFile:self.markerPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:manifest
+                                                   options:NSJSONWritingPrettyPrinted error:nil];
+    [data writeToFile:self.manifestPath atomically:YES];
+    if (removed > 0 || disabledCount > 0) { [self reloadOrRestart]; }
+    completion(removed, disabledCount);
 }
 
 - (void)removeEntryNamed:(NSString *)name completion:(void (^)(NSString *_Nullable))completion {

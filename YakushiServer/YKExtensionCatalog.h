@@ -31,6 +31,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// Yes when the installed dylib differs from the catalog's current iOS build
 /// (same SHA-256 comparison the Android app uses).
 @property (nonatomic, readonly) BOOL updateAvailable;
+/// Language tags parsed from the catalog description, e.g. "(en)" -> ["en"].
+/// Empty for untagged sources.
+@property (nonatomic, readonly) NSArray<NSString *> *languages;
+/// Yes when the source is listed in the plugins/.tanoshi-disabled marker.
+@property (nonatomic, readonly) BOOL disabled;
 @property (nonatomic, readonly) NSString *statusText;
 
 @end
@@ -87,6 +92,36 @@ NS_ASSUME_NONNULL_BEGIN
 /// restarts the server once when at least one was written.
 - (void)installEntries:(NSArray<YKExtensionEntry *> *)entries
             completion:(void (^)(NSUInteger installed, NSUInteger failed))completion;
+
+/// Installs the entries sequentially, reporting the 1-based progress
+/// (index/total/display name) before each download, and hot-reloads the
+/// server once when at least one was written.
+- (void)installEntries:(NSArray<YKExtensionEntry *> *)entries
+              progress:(void (^_Nullable)(NSUInteger index, NSUInteger total, NSString *name))progress
+            completion:(void (^)(NSUInteger installed, NSUInteger failed))completion;
+
+/// Removes the user-installed files for `names` and reloads the server once.
+- (void)removeEntriesNamed:(NSArray<NSString *> *)names
+                completion:(void (^)(NSUInteger removed, NSUInteger failed))completion;
+
+/// Bulk uninstall: removes user-installed copies and disables built-in sources
+/// (via the .tanoshi-disabled marker), then reloads the server once.
+- (void)uninstallEntries:(NSArray<YKExtensionEntry *> *)entries
+              completion:(void (^)(NSUInteger removed, NSUInteger disabled))completion;
+
+/// The normalized names listed in plugins/.tanoshi-disabled.
+- (NSSet<NSString *> *)disabledNames;
+
+/// Enables or disables an installed source by editing the .tanoshi-disabled
+/// marker (the server skips listed plugins on the next load).
+- (void)setEntryEnabled:(YKExtensionEntry *)entry
+                enabled:(BOOL)enabled
+             completion:(void (^)(NSString *_Nullable error))completion;
+
+/// Language tags parsed from a catalog description, e.g. "(en) (ja)".
++ (NSArray<NSString *> *)languageTagsFromSummary:(nullable NSString *)summary;
+/// Tag shown for sources without a language tag in the tag pickers.
++ (NSString *)untaggedTag;
 
 /// Removes a user-installed extension file.
 - (void)removeEntryNamed:(NSString *)name completion:(void (^)(NSString *_Nullable error))completion;

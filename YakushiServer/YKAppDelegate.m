@@ -192,13 +192,18 @@ static void YKRaiseFileDescriptorLimit(void) {
     } else if ([action isEqualToString:@"sources"]) {
         NSString *input = nil;
         NSURLComponents *components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+        BOOL addTab = NO;
         for (NSURLQueryItem *item in components.queryItems) {
             if ([item.name isEqualToString:@"add"]) { input = item.value; }
+            if ([item.name isEqualToString:@"tab"]) {
+                NSString *value = item.value.lowercaseString;
+                addTab = [value isEqualToString:@"add"] || [value isEqualToString:@"1"];
+            }
         }
         if (input.length) {
             [self.rootController presentSourcesWithRepositoryInput:input];
         } else {
-            [self.rootController presentSources];
+            [self.rootController presentSourcesTab:(addTab ? 1 : 0)];
         }
     } else if ([action isEqualToString:@"backup"]) {
         [self.rootController saveBackupNow];

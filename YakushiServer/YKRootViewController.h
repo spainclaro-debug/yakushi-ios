@@ -12,6 +12,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)reloadWebContent;
 - (void)presentServerSheet;
 - (void)presentSources;
+- (void)presentSourcesTab:(NSInteger)tab;
 - (void)saveBackupNow;
 - (void)openRestorePicker;
 - (void)restoreLatestBackupNow;

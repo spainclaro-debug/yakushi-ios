@@ -23,6 +23,32 @@ server's web UI in a `WKWebView`.
 | --- | --- |
 | ![Server sheet](docs/iphone-server-sheet.png) | ![Sources](docs/iphone-sources-github.png) |
 
+## What's new in 1.3.0
+
+* **Android 0.16.21 web UI.** Source origin tags **(tanoshi)** next to the language
+  tags in the catalogue sidebar, source lists, manga page and migration lists;
+  the filter modal's group/sort options stack vertically (no more one long
+  horizontal row); the source sidebar DOM ownership / dominator class-token
+  crash is fixed.
+* **Server GraphQL additions:** `Source.languages` (from the extension metadata
+  or the repository index) and `Source.sourceKind`; `installSourceByName`
+  (used by the web UI when restoring a backup in a browser);
+  `serverIntegrationConfig` / `updateIntegrationConfig` for the new Settings →
+  Integrations page (Telegram, Pushover, Gotify, MyAnimeList, AniList; the values
+  are saved to config.yml and apply after a server restart).
+* **Sources screen rework.** **Installed** and **Add Source** tabs; installed
+  cards with `(tanoshi)` + language badges and User-installed/Bundled status;
+  **Install all from Tanoshi** and **Uninstall all from Tanoshi** with language
+  tag pickers (untagged sources are always installed; `(notags)` selects them
+  for uninstall); built-in sources can be **Enabled/Disabled** through the
+  server's `.tanoshi-disabled` marker; a bulk progress bar shows
+  `Installing X / Y · name`; repositories can be added/switched from the Add
+  Source tab; `Hide/Show (tanoshi)` filters the available list.
+* **Keiyoushi extensions stay Android-only.** The Tachiyomi/Keiyoushi runtime is
+  an Android APK/Dex bridge, so the iOS server keeps Tanoshi dylib extensions
+  and reports `sourceKind: "tanoshi"` for every source.
+* New deep link: `yakisiserver://sources?tab=add` opens the Add Source tab.
+
 ## What's new in 1.2.0
 
 * **Android 0.16.20 web UI, including Performance Mode.** The embedded web UI
@@ -150,6 +176,7 @@ Deep links:
 
 ```
 yakisiserver://sources                                   open the Sources screen
+yakisiserver://sources?tab=add                            open the Add Source tab
 yakisiserver://sources?add=<catalog-url>                 add a repository and open it
 yakisiserver://install?name=<source>&repo=<catalog-url>   install one source
 yakisiserver://server                                    open the server sheet
@@ -313,6 +340,7 @@ cp "$OLDPWD/patches/extensions_reload.rs" \
    crates/tanoshi/src/presentation/rest/extensions.rs
 git apply "$OLDPWD/patches/0012-server-extension-hot-reload.patch"
 git apply "$OLDPWD/patches/0013-server-keep-in-place-plugins-on-ios.patch"
+git apply "$OLDPWD/patches/0014-server-0.16.21-graphql-sources.patch"
 (cd ../ios-vendor-compress-tools && \
    git apply "$OLDPWD/patches/0002-compress-tools-build-ios.patch" && \
    git apply "$OLDPWD/patches/0003-compress-tools-locale-ios.patch")
