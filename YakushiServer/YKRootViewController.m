@@ -350,15 +350,19 @@
 }
 
 - (void)presentSourcesWithRepositoryInput:(NSString *)input {
+    [self presentSourcesWithRepositoryInput:input tab:1];
+}
+
+- (void)presentSourcesWithRepositoryInput:(NSString *)input tab:(NSInteger)tab {
     if (!input.length) {
-        [self presentSources];
+        [self presentSourcesTab:tab];
         return;
     }
     __weak typeof(self) weakSelf = self;
     [[YKExtensionCatalog shared] addRepositoryFromInput:input completion:^(YKRepository *repository, NSString *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (repository) {
-                [weakSelf presentSourcesController:repository tab:1];
+                [weakSelf presentSourcesController:repository tab:tab];
             } else {
                 UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Repository"
                                                                                message:error ?: @"Could not add the repository"

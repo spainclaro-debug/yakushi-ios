@@ -207,19 +207,21 @@ static void YKRaiseFileDescriptorLimit(void) {
         [self.rootController setPerformanceMode:enabled];
     } else if ([action isEqualToString:@"sources"]) {
         NSString *input = nil;
+        NSString *tabValue = nil;
         NSURLComponents *components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
-        BOOL addTab = NO;
         for (NSURLQueryItem *item in components.queryItems) {
             if ([item.name isEqualToString:@"add"]) { input = item.value; }
-            if ([item.name isEqualToString:@"tab"]) {
-                NSString *value = item.value.lowercaseString;
-                addTab = [value isEqualToString:@"add"] || [value isEqualToString:@"1"];
-            }
+            if ([item.name isEqualToString:@"tab"]) { tabValue = item.value.lowercaseString; }
         }
+        NSInteger tabIndex = 0;
         if (input.length) {
-            [self.rootController presentSourcesWithRepositoryInput:input];
+            // Adding/selecting a repository shows its Add Source list unless the
+            // caller explicitly asks for the Installed tab.
+            tabIndex = ([tabValue isEqualToString:@"installed"] || [tabValue isEqualToString:@"0"]) ? 0 : 1;
+            [self.rootController presentSourcesWithRepositoryInput:input tab:tabIndex];
         } else {
-            [self.rootController presentSourcesTab:(addTab ? 1 : 0)];
+            tabIndex = ([tabValue isEqualToString:@"add"] || [tabValue isEqualToString:@"1"]) ? 1 : 0;
+            [self.rootController presentSourcesTab:tabIndex];
         }
     } else if ([action isEqualToString:@"backup"]) {
         [self.rootController saveBackupNow];

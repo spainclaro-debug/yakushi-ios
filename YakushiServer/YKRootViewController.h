@@ -17,6 +17,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)openRestorePicker;
 - (void)restoreLatestBackupNow;
 - (void)presentSourcesWithRepositoryInput:(nullable NSString *)input;
+- (void)presentSourcesWithRepositoryInput:(nullable NSString *)input tab:(NSInteger)tab;
 - (void)installSourceNamed:(NSString *)name repositoryInput:(nullable NSString *)input;
 /// Updates every installed source whose catalog build differs (deep link / Update all).
 - (void)updateAllSources;
