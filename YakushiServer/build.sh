@@ -69,6 +69,7 @@ if [ -d "$JVM_RUNTIME/java_bundle" ]; then
     cp -R "$JVM_RUNTIME/tachiaz-compat" "$OUT/tachiaz-compat"
     cp "$JVM_RUNTIME/tachiaz-extension-host.jar" "$OUT/tachiaz-extension-host.jar"
     cp "$JVM_RUNTIME/tachiaz-mobile-shims.jar" "$OUT/tachiaz-mobile-shims.jar"
+    cp "$HERE/vendor/jvm/yakushi-unsafe-shims.jar" "$OUT/yakushi-unsafe-shims.jar"
     # The OpenJDK mobile VM derives java.home from the executable path and
     # appends "/lib", so point <bundle>/lib at the java home image.
     ln -sfn java_bundle "$OUT/lib"

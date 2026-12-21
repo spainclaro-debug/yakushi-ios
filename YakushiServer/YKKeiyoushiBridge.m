@@ -200,6 +200,32 @@ static NSString *const YKBridgeManifestName = @"keiyoushi-bridge.json";
     }
 }
 
+- (void)installJarFromURL:(NSString *)jarURL
+              packageName:(NSString *)packageName
+                  version:(NSString *)version
+               completion:(void (^)(NSString *))completion {
+    NSURL *url = [NSURL URLWithString:jarURL ?: @""];
+    if (!url || !packageName.length) { completion(@"invalid install request"); return; }
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithURL:url
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]]
+            ? ((NSHTTPURLResponse *)response).statusCode : 200;
+        if (error || !data.length || status < 200 || status > 299) {
+            completion(error.localizedDescription ?: @"could not download the extension JAR");
+            return;
+        }
+        NSString *temp = [NSTemporaryDirectory()
+                          stringByAppendingPathComponent:[packageName stringByAppendingString:@".jar"]];
+        [data writeToFile:temp atomically:YES];
+        [self installJarAtPath:temp completion:^(NSString *installError) {
+            if (installError) { completion(installError); return; }
+            [self recordInstalledVersion:version forPackage:packageName];
+            completion(nil);
+        }];
+    }];
+    [task resume];
+}
+
 #pragma mark - Installed version records
 
 - (NSString *)versionsPath {

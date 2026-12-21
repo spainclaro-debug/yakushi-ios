@@ -1,4 +1,5 @@
 #import "YKRootViewController.h"
+#import "YKKeiyoushiBridge.h"
 #import "YKServerManager.h"
 #import "YKServerViewController.h"
 #import "YKExtensionsViewController.h"
@@ -386,6 +387,49 @@
                                                                     preferredStyle:UIAlertControllerStyleAlert];
             [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
             [weakSelf presentViewController:alert animated:YES completion:nil];
+        });
+    }];
+}
+
+/// Installs the named Keiyoushi extension JAR (deep link / automation).
+- (void)installKeiyoushiNamed:(NSString *)name {
+    if (!name.length) { return; }
+    YKRepository *repo = nil;
+    for (YKRepository *candidate in [YKExtensionCatalog shared].repositories) {
+        if (candidate.keiyoushi) { repo = candidate; break; }
+    }
+    if (!repo) {
+        [self showBackupAlertWithTitle:@"Keiyoushi" message:@"The Keiyoushi repository is not available."];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    [[YKExtensionCatalog shared] loadCatalogForRepository:repo completion:^(NSArray<YKExtensionEntry *> *entries, NSString *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            YKExtensionEntry *found = nil;
+            for (YKExtensionEntry *entry in entries) {
+                if ([entry.displayName caseInsensitiveCompare:name] == NSOrderedSame ||
+                    [entry.name caseInsensitiveCompare:name] == NSOrderedSame) {
+                    found = entry;
+                    break;
+                }
+            }
+            if (!found) {
+                [weakSelf showBackupAlertWithTitle:@"Keiyoushi" message:[NSString stringWithFormat:@"%@ was not found in the Keiyoushi catalog.", name]];
+                return;
+            }
+            [[YKKeiyoushiBridge shared] installJarFromURL:found.jarURL
+                                               packageName:found.packageName
+                                                   version:found.versionName
+                                                completion:^(NSString *installError) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (installError) {
+                        [weakSelf showBackupAlertWithTitle:@"Install failed" message:installError];
+                    } else {
+                        [weakSelf showBackupAlertWithTitle:@"Installed"
+                                                   message:[NSString stringWithFormat:@"%@ was installed into the JVM.", found.displayName]];
+                    }
+                });
+            }];
         });
     }];
 }

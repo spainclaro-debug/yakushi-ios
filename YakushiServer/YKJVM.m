@@ -84,7 +84,10 @@
               [self resourcePath:@"java_bundle"],
               (unsigned long)[[self classpath] componentsSeparatedByString:@":"].count);
         NSArray<NSString *> *options = @[
-            [@"-Xbootclasspath/a:" stringByAppendingString:[self resourcePath:@"tachiaz-mobile-shims.jar"]],
+            [@"-Xbootclasspath/a:" stringByAppendingString:[NSString stringWithFormat:@"%@:%@",
+                [self resourcePath:@"tachiaz-mobile-shims.jar"],
+                [self resourcePath:@"yakushi-unsafe-shims.jar"]]],
+            @"--add-exports=java.base/jdk.internal.misc=ALL-UNNAMED",
             [@"-Duser.home=" stringByAppendingString:self.home],
             [@"-Duser.dir=" stringByAppendingString:self.home],
             [@"-Djava.io.tmpdir=" stringByAppendingString:NSTemporaryDirectory()],

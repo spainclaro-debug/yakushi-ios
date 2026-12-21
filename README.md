@@ -23,6 +23,18 @@ server's web UI in a `WKWebView`.
 | --- | --- |
 | ![Server sheet](docs/iphone-server-sheet.png) | ![Sources](docs/iphone-sources-github.png) |
 
+## What's new in 1.5.1
+
+* **zstd responses work.** TachiyomiX 1.6 extensions install OkHttp's zstd
+  decompressor unconditionally; the pure-Java Aircompressor needs
+  `sun.misc.Unsafe`, which the java.base-only OpenJDK 27 image lacks. A small
+  `sun.misc.Unsafe` bootclasspath shim (`vendor/jvm/unsafe-shim`, delegates to
+  `jdk.internal.misc.Unsafe`) is now bundled, so extensions such as AllManga
+  decompress their responses.
+* **Deep link install:** `yakisiserver://keiyoushi-install?name=<extension>`
+  installs a Keiyoushi JAR (download → JVM load → server reload), and the
+  Sources screen Install/Update buttons use the same bridge path.
+
 ## What's new in 1.5.0
 
 * **Keiyoushi/Tachiyomi extensions now run on iOS.** The app embeds **OpenJDK Mobile Zero**

@@ -223,6 +223,13 @@ static void YKRaiseFileDescriptorLimit(void) {
             tabIndex = ([tabValue isEqualToString:@"add"] || [tabValue isEqualToString:@"1"]) ? 1 : 0;
             [self.rootController presentSourcesTab:tabIndex];
         }
+    } else if ([action isEqualToString:@"keiyoushi-install"]) {
+        NSString *name = nil;
+        NSURLComponents *components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+        for (NSURLQueryItem *item in components.queryItems) {
+            if ([item.name isEqualToString:@"name"]) { name = item.value; }
+        }
+        [self.rootController installKeiyoushiNamed:name];
     } else if ([action isEqualToString:@"backup"]) {
         [self.rootController saveBackupNow];
     } else if ([action isEqualToString:@"restore"]) {

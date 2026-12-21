@@ -28,6 +28,12 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)installJarAtPath:(NSString *)sourceJarPath
               completion:(void (^)(NSString *_Nullable error))completion;
 
+/// Downloads the JAR at `jarURL`, installs it and records its version.
+- (void)installJarFromURL:(NSString *)jarURL
+              packageName:(NSString *)packageName
+                  version:(nullable NSString *)version
+               completion:(void (^)(NSString *_Nullable error))completion;
+
 /// Version records for installed Keiyoushi JARs (package name -> version).
 - (NSDictionary<NSString *, NSString *> *)installedVersions;
 - (void)recordInstalledVersion:(nullable NSString *)version forPackage:(NSString *)packageName;

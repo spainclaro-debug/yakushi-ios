@@ -897,44 +897,24 @@
                                                                      message:[NSString stringWithFormat:@"Downloading %@…", entry.displayName]
                                                               preferredStyle:UIAlertControllerStyleAlert];
     [self presentViewController:progress animated:YES completion:nil];
-
     __weak typeof(self) weakSelf = self;
-    NSURL *url = [NSURL URLWithString:entry.jarURL];
-    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithURL:url
-        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        BOOL failed = error != nil || data.length == 0 ||
-            ([response isKindOfClass:[NSHTTPURLResponse class]] &&
-             (((NSHTTPURLResponse *)response).statusCode < 200 || ((NSHTTPURLResponse *)response).statusCode > 299));
-        if (failed) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                weakSelf.busyExtensionName = nil;
-                [progress dismissViewControllerAnimated:YES completion:^{
-                    [weakSelf alert:@"Install failed" body:error.localizedDescription ?: @"Could not download the extension JAR"];
-                }];
-            });
-            return;
-        }
-        NSString *temp = [NSTemporaryDirectory()
-                          stringByAppendingPathComponent:[entry.packageName stringByAppendingString:@".jar"]];
-        [data writeToFile:temp atomically:YES];
-        [[YKKeiyoushiBridge shared] installJarAtPath:temp completion:^(NSString *installError) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                weakSelf.busyExtensionName = nil;
-                [progress dismissViewControllerAnimated:YES completion:^{
-                    if (installError) {
-                        [weakSelf alert:@"Install failed" body:installError];
-                    } else {
-                        [[YKKeiyoushiBridge shared] recordInstalledVersion:entry.versionName
-                                                                 forPackage:entry.packageName];
-                        [weakSelf alert:@"Installed"
-                                  body:[NSString stringWithFormat:@"%@ was installed. The JVM is loading it as a Keiyoushi source.", entry.displayName]];
-                        [weakSelf reload];
-                    }
-                }];
-            });
-        }];
+    [[YKKeiyoushiBridge shared] installJarFromURL:entry.jarURL
+                                       packageName:entry.packageName
+                                           version:entry.versionName
+                                        completion:^(NSString *installError) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            weakSelf.busyExtensionName = nil;
+            [progress dismissViewControllerAnimated:YES completion:^{
+                if (installError) {
+                    [weakSelf alert:@"Install failed" body:installError];
+                } else {
+                    [weakSelf alert:@"Installed"
+                              body:[NSString stringWithFormat:@"%@ was installed. The JVM is loading it as a Keiyoushi source.", entry.displayName]];
+                    [weakSelf reload];
+                }
+            }];
+        });
     }];
-    [task resume];
 }
 
 - (void)removeKeiyoushiEntry:(YKExtensionEntry *)entry {
